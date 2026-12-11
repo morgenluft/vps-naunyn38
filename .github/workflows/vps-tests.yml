@@ -1,12 +1,18 @@
-name: VPS Browser-Tests
+name: VPS Tests & Deploy
 
 on:
-  pull_request:
   push:
     branches: [main]
+  pull_request:
+    types: [opened, synchronize, reopened, closed]
+
+permissions:
+  contents: read
+  pull-requests: write
 
 jobs:
   headless-check:
+    if: github.event.action != 'closed'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -29,7 +35,7 @@ jobs:
       - name: Testvideos erzeugen
         run: python pipeline/tests/make_testvideos.py --out testvideos
 
-      - name: Headless-Ortung (Markierung & Störung) und Protokoll-Speicherung testen
+      - name: Headless-Ortung und Protokoll-Speicherung testen
         run: |
           python pipeline/tests/test_headless.py --cam testvideos/still.y4m --name markierung --sekunden 20
           python pipeline/tests/test_schwache_ortung.py --cam testvideos/stoerung.y4m --sekunden 25
@@ -41,3 +47,128 @@ jobs:
         with:
           name: headless-screenshots
           path: "*.png"
+
+  deploy:
+    if: github.event.action != 'closed'
+    needs: headless-check
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      DEPLOY_PROTOCOL: ${{ secrets.DEPLOY_PROTOCOL }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PASS: ${{ secrets.DEPLOY_PASS }}
+      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Auf share.morgenluft.jetzt hochladen
+        run: |
+          if [ -z "$DEPLOY_HOST" ]; then
+            echo "DEPLOY_HOST Secret noch nicht gesetzt – Upload übersprungen."
+            exit 0
+          fi
+          sudo apt-get update && sudo apt-get install -y lftp
+          BASE="${DEPLOY_PATH:-.}"
+          [ "$BASE" != "/" ] && BASE="${BASE%/}"
+          PROTO="${DEPLOY_PROTOCOL:-sftp}"
+          PORT="${DEPLOY_PORT:-22}"
+          export LFTP_PASSWORD="$DEPLOY_PASS"
+
+          if [ "${{ github.event_name }}" = "push" ]; then
+            lftp --env-password -u "$DEPLOY_USER" "$PROTO://$DEPLOY_HOST:$PORT" <<EOF
+          set net:max-retries 2
+          set net:timeout 20
+          set sftp:auto-confirm yes
+          set ftp:ssl-allow yes
+          set ssl:verify-certificate no
+          mkdir -pf "$BASE/vps"
+          mkdir -pf "$BASE/vps-daten"
+          put -O "$BASE/vps" web/index.html
+          put -O "$BASE/vps" web/.htaccess
+          mirror -R --ignore-time --include-glob="opencv.js" web "$BASE/vps"
+          mirror -R daten/server_vps-daten "$BASE/vps-daten"
+          bye
+          EOF
+          else
+            PR_NUM="${{ github.event.pull_request.number }}"
+            lftp --env-password -u "$DEPLOY_USER" "$PROTO://$DEPLOY_HOST:$PORT" <<EOF
+          set net:max-retries 2
+          set net:timeout 20
+          set sftp:auto-confirm yes
+          set ftp:ssl-allow yes
+          set ssl:verify-certificate no
+          mkdir -pf "$BASE/vps/pr-$PR_NUM"
+          put -O "$BASE/vps/pr-$PR_NUM" web/index.html
+          put -O "$BASE/vps/pr-$PR_NUM" web/.htaccess
+          bye
+          EOF
+          fi
+
+      - name: Smartphone-Testlink in Pull Request kommentieren
+        if: github.event_name == 'pull_request' && env.DEPLOY_HOST != ''
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const pr = context.payload.pull_request.number;
+            const sha = context.payload.pull_request.head.sha.slice(0, 7);
+            const url = `https://share.morgenluft.jetzt/vps/pr-${pr}/?cv=/vps/opencv.js&v=${sha}`;
+            const marker = '<!-- vps-preview-link -->';
+            const body = `${marker}\n### Smartphone-Testlink bereit (PR #${pr})\n\n` +
+              `- **Testseite öffnen:** ${url}\n` +
+              `- **Geprüfter Stand:** Commit \`${sha}\` (Headless-Tests bestanden)\n` +
+              `- *Lädt Kartendaten aus \`/vps-daten/\` und \`/vps/opencv.js\` direkt von morgenluft.jetzt.*`;
+            const { data: comments } = await github.rest.issues.listComments({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              issue_number: pr,
+            });
+            const existing = comments.find(c => c.body && c.body.includes(marker));
+            if (existing) {
+              await github.rest.issues.updateComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                comment_id: existing.id,
+                body,
+              });
+            } else {
+              await github.rest.issues.createComment({
+                owner: context.repo.owner,
+                repo: context.repo.repo,
+                issue_number: pr,
+                body,
+              });
+            }
+
+  cleanup-pr:
+    if: github.event_name == 'pull_request' && github.event.action == 'closed'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      DEPLOY_PROTOCOL: ${{ secrets.DEPLOY_PROTOCOL }}
+      DEPLOY_HOST: ${{ secrets.DEPLOY_HOST }}
+      DEPLOY_PORT: ${{ secrets.DEPLOY_PORT }}
+      DEPLOY_USER: ${{ secrets.DEPLOY_USER }}
+      DEPLOY_PASS: ${{ secrets.DEPLOY_PASS }}
+      DEPLOY_PATH: ${{ secrets.DEPLOY_PATH }}
+    steps:
+      - name: Vorschauordner nach Merge/Schließen löschen
+        run: |
+          if [ -z "$DEPLOY_HOST" ]; then exit 0; fi
+          sudo apt-get update && sudo apt-get install -y lftp
+          BASE="${DEPLOY_PATH:-.}"
+          [ "$BASE" != "/" ] && BASE="${BASE%/}"
+          PROTO="${DEPLOY_PROTOCOL:-sftp}"
+          PORT="${DEPLOY_PORT:-22}"
+          PR_NUM="${{ github.event.pull_request.number }}"
+          export LFTP_PASSWORD="$DEPLOY_PASS"
+          lftp --env-password -u "$DEPLOY_USER" "$PROTO://$DEPLOY_HOST:$PORT" <<EOF
+          set net:max-retries 2
+          set net:timeout 15
+          set sftp:auto-confirm yes
+          set ftp:ssl-allow yes
+          set ssl:verify-certificate no
+          rm -rf "$BASE/vps/pr-$PR_NUM"
+          bye
+          EOF
