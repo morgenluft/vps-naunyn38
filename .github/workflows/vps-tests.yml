@@ -5,6 +5,7 @@ on:
     branches: [main]
   pull_request:
     types: [opened, synchronize, reopened, closed]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -12,7 +13,7 @@ permissions:
 
 jobs:
   headless-check:
-    if: github.event.action != 'closed'
+    if: github.event.action != 'closed' && github.event_name != 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -49,7 +50,7 @@ jobs:
           path: "*.png"
 
   deploy:
-    if: github.event.action != 'closed'
+    if: always() && !cancelled() && github.event.action != 'closed' && (needs.headless-check.result == 'success' || github.event_name == 'workflow_dispatch')
     needs: headless-check
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -69,31 +70,57 @@ jobs:
             echo "DEPLOY_HOST Secret noch nicht gesetzt – Upload übersprungen."
             exit 0
           fi
-          sudo apt-get update && sudo apt-get install -y lftp
           HOST="${DEPLOY_HOST#https://}"
           HOST="${HOST#http://}"
           HOST="${HOST#sftp://}"
           HOST="${HOST#ftp://}"
           HOST="${HOST%%/*}"
-          PREFIX=""
-          if [ -n "$DEPLOY_PATH" ] && [ "$DEPLOY_PATH" != "." ]; then
-            PREFIX="${DEPLOY_PATH%/}/"
-          fi
           PROTO="${DEPLOY_PROTOCOL:-ftp}"
           PORT="${DEPLOY_PORT:-21}"
-          export LFTP_PASSWORD="$DEPLOY_PASS"
 
-          if [ "${{ github.event_name }}" = "push" ]; then
-            lftp --env-password -u "$DEPLOY_USER" "$PROTO://$HOST:$PORT" <<EOF
+          IPV4=$(getent ahostsv4 "$HOST" | awk 'NR==1{print $1}')
+          if [ -z "$IPV4" ]; then
+            echo "FEHLER: Keine IPv4-Adresse fuer DEPLOY_HOST gefunden (bitte Hostnamen pruefen)."
+            exit 1
+          fi
+
+          echo "Pruefe IPv4-Erreichbarkeit des Zielports ..."
+          if ! timeout 6 bash -c "</dev/tcp/$IPV4/$PORT" 2>/dev/null; then
+            echo "FEHLER: Der eingetragene Port antwortet per IPv4 nicht! Teste Standard-Ports:"
+            for ITEM in "21:Standard-FTP/FTPS" "22:Standard-SFTP/SSH" "222:Alternativ-SFTP(Hetzner)" "990:Implizites-FTPS"; do
+              P="${ITEM%%:*}"; LABEL="${ITEM#*:}"
+              if timeout 4 bash -c "</dev/tcp/$IPV4/$P" 2>/dev/null; then
+                echo " -> OFFEN: $LABEL (Port $P) – bitte DEPLOY_PORT und DEPLOY_PROTOCOL entsprechend setzen!"
+              else
+                echo " -> geschlossen: $LABEL"
+              fi
+            done
+            exit 1
+          fi
+          echo "TCP-Verbindung steht – starte Datei-Upload ..."
+
+          sudo apt-get update && sudo apt-get install -y lftp
+          cat > ~/.lftprc <<'LFTPRC'
           set dns:order "inet"
+          set sftp:connect-program "ssh -4 -a -x"
           set net:max-retries 2
-          set net:reconnect-interval-base 5
+          set net:reconnect-interval-base 3
           set net:timeout 15
           set sftp:auto-confirm yes
           set ftp:passive-mode yes
           set ftp:ssl-allow yes
           set ftp:ssl-protect-data yes
           set ssl:verify-certificate no
+          LFTPRC
+
+          PREFIX=""
+          if [ -n "$DEPLOY_PATH" ] && [ "$DEPLOY_PATH" != "." ]; then
+            PREFIX="${DEPLOY_PATH%/}/"
+          fi
+          export LFTP_PASSWORD="$DEPLOY_PASS"
+
+          if [ "${{ github.event_name }}" != "pull_request" ]; then
+            lftp --env-password -u "$DEPLOY_USER" "$PROTO://$HOST:$PORT" <<EOF
           mkdir -p "${PREFIX}vps"
           mkdir -p "${PREFIX}vps-daten"
           set cmd:fail-exit yes
@@ -106,15 +133,6 @@ jobs:
           else
             PR_NUM="${{ github.event.pull_request.number }}"
             lftp --env-password -u "$DEPLOY_USER" "$PROTO://$HOST:$PORT" <<EOF
-          set dns:order "inet"
-          set net:max-retries 2
-          set net:reconnect-interval-base 5
-          set net:timeout 15
-          set sftp:auto-confirm yes
-          set ftp:passive-mode yes
-          set ftp:ssl-allow yes
-          set ftp:ssl-protect-data yes
-          set ssl:verify-certificate no
           mkdir -p "${PREFIX}vps/pr-$PR_NUM"
           set cmd:fail-exit yes
           put -O "${PREFIX}vps/pr-$PR_NUM" web/index.html
@@ -174,6 +192,17 @@ jobs:
         run: |
           if [ -z "$DEPLOY_HOST" ]; then exit 0; fi
           sudo apt-get update && sudo apt-get install -y lftp
+          cat > ~/.lftprc <<'LFTPRC'
+          set dns:order "inet"
+          set sftp:connect-program "ssh -4 -a -x"
+          set net:max-retries 2
+          set net:timeout 15
+          set sftp:auto-confirm yes
+          set ftp:passive-mode yes
+          set ftp:ssl-allow yes
+          set ftp:ssl-protect-data yes
+          set ssl:verify-certificate no
+          LFTPRC
           HOST="${DEPLOY_HOST#https://}"
           HOST="${HOST#http://}"
           HOST="${HOST#sftp://}"
@@ -188,15 +217,6 @@ jobs:
           PR_NUM="${{ github.event.pull_request.number }}"
           export LFTP_PASSWORD="$DEPLOY_PASS"
           lftp --env-password -u "$DEPLOY_USER" "$PROTO://$HOST:$PORT" <<EOF
-          set dns:order "inet"
-          set net:max-retries 2
-          set net:reconnect-interval-base 5
-          set net:timeout 15
-          set sftp:auto-confirm yes
-          set ftp:passive-mode yes
-          set ftp:ssl-allow yes
-          set ftp:ssl-protect-data yes
-          set ssl:verify-certificate no
           rm -rf "${PREFIX}vps/pr-$PR_NUM"
           bye
           EOF
