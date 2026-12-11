@@ -1,0 +1,707 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>VPS-Test Naunynstraße 38</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;color:#fff;font:14px/1.35 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden;touch-action:none}
+  #gl,#hud{position:fixed;inset:0;width:100%;height:100%}
+  #hud{pointer-events:none}
+  #tap{position:fixed;inset:0}
+  .panel{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(92vw,440px);background:rgba(20,20,24,.94);border-radius:14px;padding:18px 18px 14px;box-shadow:0 8px 40px rgba(0,0,0,.5);max-height:90vh;overflow:auto}
+  .panel h1{font-size:18px;margin:0 0 6px}
+  .panel p{margin:6px 0;color:#ccc}
+  .step{border-top:1px solid #333;margin-top:12px;padding-top:12px}
+  button,.filebtn{font:inherit;background:#ff2bd6;color:#fff;border:0;border-radius:9px;padding:9px 13px;margin:4px 4px 4px 0;cursor:pointer;display:inline-block}
+  button.sec{background:#3a3a44}
+  button:disabled{opacity:.4}
+  input[type=file]{display:none}
+  .bar{position:fixed;left:0;right:0;bottom:0;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:linear-gradient(transparent,rgba(0,0,0,.75) 30%);display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+  .bar button{padding:7px 10px;margin:0;font-size:13px}
+  .bar button.on{background:#ff2bd6}
+  .bar button.off{background:#3a3a44}
+  .bar label{font-size:12px;display:flex;align-items:center;gap:6px;background:#3a3a44;border-radius:9px;padding:4px 8px}
+  .bar input[type=range]{width:110px}
+  #menuBtn{position:fixed;right:10px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:3;background:#3a3a44;display:none}
+  #msg{position:fixed;left:50%;top:14px;transform:translateX(-50%);background:rgba(0,0,0,.7);padding:6px 12px;border-radius:8px;display:none;max-width:90vw;text-align:center}
+  progress{width:100%}
+  .small{font-size:12px;color:#999}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<canvas id="hud"></canvas>
+<div id="tap"></div>
+<div id="msg"></div>
+
+<div class="panel" id="start">
+  <h1>VPS-Test Naunynstraße 38</h1>
+  <p>Prüft, wie genau die Blickrichtung aus dem Kamerabild bestimmt wird. Überlagerung: Kantenbild, Messpunkte, Gradring und Messwerte.</p>
+  <div class="step">
+    <b>1. Referenz</b>
+    <p id="refState">Lade Bildverarbeitung …</p>
+    <label class="filebtn" id="pickLbl" style="display:none">Drehvideo wählen<input type="file" id="pick" accept="video/*,.mp4,.mov"></label>
+    <button class="sec" id="useStored" style="display:none">Gespeicherte Referenz nutzen</button>
+    <progress id="prog" max="1" value="0" style="display:none"></progress>
+    <p class="small">Die Referenz wird vom Server geladen (ca. 4 MB, danach im Browser gespeichert). Ersatzweise das Drehvideo <i>V_20261207_084953_ES5_1.mp4</i> wählen; es wird nur auf diesem Gerät verarbeitet (ca. 1 Minute).</p>
+  </div>
+  <div class="step">
+    <b>2. Start</b>
+    <p>Auf der Markierung stehen, Handy hochkant halten.</p>
+    <button id="go" disabled>Kamera und Sensor starten</button>
+  </div>
+</div>
+
+<button id="menuBtn">☰</button>
+<div class="bar" id="bar" style="display:none">
+  <button id="bOverlay" class="on">Kanten</button>
+  <label>Deckkraft <input type="range" id="opacity" min="0" max="1" step="0.05" value="0.85"></label>
+  <button id="bPins" class="on">Nadeln</button>
+  <button id="bRing" class="on">Gradring</button>
+  <button id="bHud" class="on">Werte</button>
+  <button id="bCorr" class="on">Korrektur an</button>
+  <button id="bNow" class="sec">Jetzt abgleichen</button>
+  <button id="bCal" class="sec">Bildwinkel neu</button>
+  <button id="bPin" class="sec">Nadel setzen</button>
+  <button id="bCsv" class="sec">Protokoll (CSV)</button>
+  <button id="bPinsOut" class="sec">Nadeln (JSON)</button>
+  <button id="bHide" class="sec">▾</button>
+</div>
+
+<script>
+// ------------------------------------------------------------------ Referenzdaten (aus dem Drehvideo berechnet)
+const REF = {"name":"Naunynstra\u00dfe 38","w":720,"h":1280,"f":1101.98,"k1":-0.04805,"frames":[{"t":0.4833,"R":[0.999929,0.011944,0.0,-0.011821,0.98962,0.143226,0.001711,-0.143216,0.98969]},{"t":1.4998,"R":[0.955178,-0.019802,0.29537,-0.013687,0.993739,0.110883,-0.295716,-0.109956,0.948927]},{"t":2.4997,"R":[0.851416,-0.025788,0.523857,-0.023297,0.995945,0.086892,-0.523974,-0.086185,0.847363]},{"t":3.4995,"R":[0.573714,-0.03817,0.818166,-0.040282,0.99639,0.074731,-0.818065,-0.075831,0.570105]},{"t":4.4993,"R":[0.288406,-0.036006,0.956831,-0.051629,0.997254,0.053089,-0.956115,-0.064711,0.285755]},{"t":5.4838,"R":[-0.092073,-0.035301,0.995126,-0.037106,0.998799,0.031998,-0.995061,-0.033979,-0.093272]},{"t":6.4991,"R":[-0.476104,-0.023422,0.879077,-0.018138,0.999694,0.016813,-0.879202,-0.00794,-0.476383]},{"t":7.4989,"R":[-0.673973,-0.020296,0.738477,-0.015492,0.999791,0.01334,-0.738593,-0.00245,-0.674147]},{"t":8.4987,"R":[-0.870584,-0.024452,0.491411,-0.019236,0.999692,0.015664,-0.491643,0.004184,-0.870787]},{"t":9.4985,"R":[-0.985443,-0.023071,0.168436,-0.020828,0.99967,0.015071,-0.168728,0.011344,-0.985597]},{"t":10.4984,"R":[-0.998057,-0.026789,-0.05626,-0.027549,0.999539,0.012763,0.055892,0.014288,-0.998335]},{"t":11.4982,"R":[-0.894762,-0.011627,-0.446392,-0.01785,0.999793,0.00974,0.446186,0.016683,-0.894785]},{"t":12.4981,"R":[-0.760347,-0.015646,-0.649328,-0.024004,0.999704,0.00402,0.649073,0.018643,-0.760498]},{"t":13.4997,"R":[-0.507653,-0.00276,-0.861558,-0.017565,0.99982,0.007147,0.861383,0.018762,-0.50761]},{"t":14.4835,"R":[-0.239538,0.004863,-0.970875,-0.013233,0.999878,0.008273,0.970797,0.014829,-0.239445]},{"t":15.4834,"R":[0.008416,0.015064,-0.999851,-0.027438,0.999514,0.014828,0.999588,0.027309,0.008825]},{"t":16.4974,"R":[0.389514,0.024922,-0.920683,-0.023604,0.999576,0.017071,0.920718,0.015082,0.389937]},{"t":17.4973,"R":[0.601327,0.031478,-0.798382,-0.023423,0.999489,0.021765,0.798659,0.005613,0.601757]},{"t":18.4971,"R":[0.846124,0.046432,-0.530959,-0.044692,0.998871,0.016129,0.531108,0.010082,0.847244]},{"t":19.4969,"R":[0.960529,0.04467,-0.274572,-0.046407,0.998923,0.000169,0.274283,0.01258,0.961567]},{"t":20.4968,"R":[0.991736,0.01967,-0.126776,-0.044454,0.979645,-0.195753,0.120345,0.199771,0.972424]},{"t":21.4832,"R":[0.988655,0.1042,0.108185,-0.055052,0.921498,-0.384461,-0.139753,0.374143,0.91678]},{"t":22.4838,"R":[0.908016,0.200854,0.367646,-0.038768,0.914095,-0.403644,-0.417137,0.352262,0.8378]},{"t":23.4838,"R":[0.647106,0.327854,0.688306,-0.048927,0.918812,-0.391651,-0.760829,0.219763,0.610609]},{"t":24.4839,"R":[0.343479,0.406462,0.846647,-0.048223,0.907937,-0.416323,-0.937922,0.10217,0.331458]},{"t":25.4841,"R":[0.0937,0.426127,0.899798,-0.049077,0.904652,-0.423316,-0.99439,-0.004495,0.105678]},{"t":26.484,"R":[-0.276517,0.406765,0.870678,-0.056313,0.897589,-0.437222,-0.959358,-0.16993,-0.225292]},{"t":27.4839,"R":[-0.668564,0.332029,0.665416,-0.027501,0.883141,-0.468301,-0.743146,-0.331389,-0.581306]},{"t":28.4837,"R":[-0.900181,0.161362,0.404521,-0.042628,0.891726,-0.450565,-0.433425,-0.422833,-0.795836]},{"t":29.4838,"R":[-0.998527,-0.033834,0.042424,-0.049683,0.884412,-0.464056,-0.021819,-0.46548,-0.88479]},{"t":30.4836,"R":[-0.936559,-0.22116,-0.271928,-0.068992,0.876948,-0.475609,0.343653,-0.426675,-0.836571]},{"t":31.4998,"R":[-0.778879,-0.343838,-0.524522,-0.076114,0.881965,-0.465128,0.622539,-0.322355,-0.713114]},{"t":32.4996,"R":[-0.479981,-0.422749,-0.768701,-0.056686,0.889348,-0.453704,0.875446,-0.174194,-0.450834]},{"t":33.4995,"R":[-0.195329,-0.438945,-0.877026,-0.054129,0.897713,-0.437243,0.979243,-0.037934,-0.199109]},{"t":34.4987,"R":[0.159075,-0.376652,-0.912595,-0.061162,0.91883,-0.389886,0.98537,0.117837,0.123126]},{"t":35.4986,"R":[0.522103,-0.302974,-0.797255,-0.057327,0.920197,-0.387236,0.850953,0.247882,0.463069]},{"t":36.498,"R":[0.748991,-0.203189,-0.630656,-0.057516,0.928287,-0.36739,0.660079,0.311444,0.683592]},{"t":37.4979,"R":[0.935416,-0.069095,-0.346731,-0.073324,0.92148,-0.381443,0.345861,0.382231,0.856901]},{"t":38.4979,"R":[0.996776,0.077839,0.019447,-0.062378,0.904297,-0.422321,-0.05046,0.419747,0.906238]},{"t":39.4936,"R":[0.992587,0.064897,0.10276,-0.077036,0.989907,0.11895,-0.094004,-0.125985,0.987568]},{"t":40.4935,"R":[0.99048,-0.100827,0.093718,0.015605,0.758668,0.651291,-0.136769,-0.643628,0.753019]},{"t":41.4933,"R":[0.893246,-0.265537,0.36277,0.018809,0.828297,0.559974,-0.449175,-0.493371,0.744867]},{"t":42.4932,"R":[0.680984,-0.37223,0.630639,-0.011983,0.855398,0.517832,-0.732201,-0.360192,0.578052]},{"t":43.493,"R":[0.355552,-0.483517,0.799871,-0.012287,0.8533,0.521276,-0.934576,-0.195169,0.297452]},{"t":44.4927,"R":[-0.089246,-0.530293,0.843104,-0.020532,0.847281,0.530747,-0.995798,0.030056,-0.086505]},{"t":45.4927,"R":[-0.483856,-0.47692,0.733778,-0.045613,0.851066,0.523074,-0.873958,0.219623,-0.433547]},{"t":46.4925,"R":[-0.784135,-0.344289,0.516331,-0.016275,0.843122,0.537476,-0.620377,0.413051,-0.666725]},{"t":47.4924,"R":[-0.928995,-0.2102,0.304605,-0.016735,0.846069,0.532811,-0.369714,0.489881,-0.789511]},{"t":48.4922,"R":[-0.998256,0.027802,-0.052071,-0.004117,0.847193,0.53127,0.058885,0.530558,-0.845601]},{"t":49.492,"R":[-0.873538,0.255534,-0.414288,0.001295,0.852336,0.522993,0.486755,0.456317,-0.744879]},{"t":50.4919,"R":[-0.63994,0.420316,-0.643281,0.007015,0.840303,0.542071,0.768393,0.342381,-0.540692]},{"t":51.4917,"R":[-0.318492,0.517854,-0.793971,-0.001056,0.837394,0.546599,0.947925,0.174926,-0.266157]},{"t":52.4915,"R":[0.111511,0.585065,-0.803283,-0.023158,0.809635,0.586477,0.993493,-0.046796,0.103833]},{"t":53.4914,"R":[0.524102,0.522103,-0.672848,-0.029738,0.800785,0.598213,0.851136,-0.293515,0.43522]},{"t":54.4912,"R":[0.846273,0.337953,-0.411838,-0.015004,0.787854,0.61568,0.532538,-0.514854,0.67181]},{"t":55.4909,"R":[0.992249,-0.032019,-0.120067,0.09253,0.835324,0.541916,0.082943,-0.548826,0.831812]},{"t":56.4909,"R":[0.99396,-0.083876,-0.070767,0.101687,0.946421,0.306509,0.041267,-0.311854,0.949234]},{"t":57.4907,"R":[0.914031,-0.104164,0.392043,0.007754,0.970778,0.239854,-0.405571,-0.216194,0.888129]},{"t":58.4906,"R":[0.689895,-0.135237,0.711165,-0.007785,0.980952,0.194093,-0.723868,-0.13944,0.675702]},{"t":59.4904,"R":[0.440895,-0.13296,0.887656,-0.015469,0.987695,0.155628,-0.897426,-0.082347,0.433413]},{"t":60.4903,"R":[0.01933,-0.119134,0.99269,-0.023257,0.992553,0.11957,-0.999543,-0.025398,0.016415]},{"t":61.4901,"R":[-0.452997,-0.095332,0.8864,-0.03369,0.995387,0.089836,-0.890875,0.010833,-0.454119]},{"t":62.49,"R":[-0.692991,-0.070109,0.71753,-0.035136,0.997362,0.063517,-0.72009,0.018805,-0.693626]},{"t":63.4898,"R":[-0.905098,-0.04647,0.422656,-0.03054,0.998548,0.044388,-0.424105,0.027268,-0.905203]},{"t":64.4897,"R":[-0.978485,-0.033739,0.203543,-0.027206,0.999024,0.034811,-0.204519,0.028524,-0.978447]},{"t":65.4895,"R":[-0.987365,-0.025149,-0.156452,-0.027143,0.999575,0.010622,0.156119,0.014735,-0.987629]},{"t":66.4893,"R":[-0.884855,-0.010675,-0.465744,-0.013779,0.9999,0.00326,0.465663,0.009302,-0.884913]},{"t":67.4903,"R":[-0.586841,0.001283,-0.809701,-0.001434,0.999996,0.002624,0.809701,0.002702,-0.586837]},{"t":68.4918,"R":[-0.31944,0.001548,-0.947605,-0.001503,0.999997,0.002141,0.947605,0.002108,-0.319437]},{"t":69.4916,"R":[0.014649,0.005439,-0.999878,-0.004911,0.999974,0.005368,0.999881,0.004832,0.014675]},{"t":70.4887,"R":[0.36513,0.016938,-0.930803,-0.017081,0.999788,0.011493,0.9308,0.011703,0.365342]},{"t":71.4886,"R":[0.627327,0.030312,-0.778166,-0.033072,0.999378,0.012267,0.778053,0.01804,0.627939]},{"t":72.4884,"R":[0.891204,0.048385,-0.451015,-0.050227,0.998707,0.007892,0.450814,0.01562,0.892482]},{"t":73.4883,"R":[0.994184,0.045019,-0.097837,-0.041894,0.998551,0.033766,0.099215,-0.029471,0.99463]}],"pins":[{"name":"Ecke wei\u00dfes Haus","lon":-77.4,"lat":19.1},{"name":"Torbogen","lon":-56.0,"lat":5.6},{"name":"Ecke gelbes Haus oben","lon":-47.2,"lat":29.0},{"name":"Haust\u00fcr mit Schild","lon":-2.2,"lat":3.8},{"name":"Ecke wei\u00dfes Eckhaus","lon":79.2,"lat":22.7},{"name":"Fluchtpunkt Stra\u00dfe","lon":90.0,"lat":2.9},{"name":"Ecke graues Haus oben","lon":109.4,"lat":34.4},{"name":"P-Schild","lon":149.2,"lat":3.1}]};
+const CV_URLS = (new URLSearchParams(location.search).get('cv') ? [new URLSearchParams(location.search).get('cv')] : [])
+  .concat(['https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js', 'https://docs.opencv.org/4.10.0/opencv.js']);
+let CV_URL = CV_URLS[0];
+const PANO_W = +(new URLSearchParams(location.search).get('pano') || 4096);
+const VPS_INTERVAL = 1200;           // ms zwischen automatischen Abgleichen
+const DEG = Math.PI / 180;
+
+// ------------------------------------------------------------------ kleine Mathe-Helfer (3x3 zeilenweise)
+const M = {
+  mul(a, b) { const r = new Array(9); for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) r[i*3+j] = a[i*3]*b[j] + a[i*3+1]*b[3+j] + a[i*3+2]*b[6+j]; return r; },
+  T(a) { return [a[0],a[3],a[6],a[1],a[4],a[7],a[2],a[5],a[8]]; },
+  v(a, x) { return [a[0]*x[0]+a[1]*x[1]+a[2]*x[2], a[3]*x[0]+a[4]*x[1]+a[5]*x[2], a[6]*x[0]+a[7]*x[1]+a[8]*x[2]]; },
+  I: [1,0,0,0,1,0,0,0,1],
+  angle(a, b) { const r = M.mul(a, M.T(b)); const c = Math.max(-1, Math.min(1, (r[0]+r[4]+r[8]-1)/2)); return Math.acos(c) / DEG; },
+  toQ(m) { const t = m[0]+m[4]+m[8]; let w,x,y,z;
+    if (t > 0) { const s = Math.sqrt(t+1)*2; w = s/4; x = (m[7]-m[5])/s; y = (m[2]-m[6])/s; z = (m[3]-m[1])/s; }
+    else if (m[0] > m[4] && m[0] > m[8]) { const s = Math.sqrt(1+m[0]-m[4]-m[8])*2; w = (m[7]-m[5])/s; x = s/4; y = (m[1]+m[3])/s; z = (m[2]+m[6])/s; }
+    else if (m[4] > m[8]) { const s = Math.sqrt(1+m[4]-m[0]-m[8])*2; w = (m[2]-m[6])/s; x = (m[1]+m[3])/s; y = s/4; z = (m[5]+m[7])/s; }
+    else { const s = Math.sqrt(1+m[8]-m[0]-m[4])*2; w = (m[3]-m[1])/s; x = (m[2]+m[6])/s; y = (m[5]+m[7])/s; z = s/4; }
+    return [w,x,y,z]; },
+  fromQ([w,x,y,z]) { return [1-2*(y*y+z*z), 2*(x*y-z*w), 2*(x*z+y*w), 2*(x*y+z*w), 1-2*(x*x+z*z), 2*(y*z-x*w), 2*(x*z-y*w), 2*(y*z+x*w), 1-2*(x*x+y*y)]; },
+  slerp(a, b, t) { let qa = M.toQ(a), qb = M.toQ(b); let d = qa[0]*qb[0]+qa[1]*qb[1]+qa[2]*qb[2]+qa[3]*qb[3];
+    if (d < 0) { qb = qb.map(v => -v); d = -d; }
+    let q; if (d > 0.9995) q = qa.map((v,i) => v + t*(qb[i]-v));
+    else { const th = Math.acos(d), s = Math.sin(th); q = qa.map((v,i) => (Math.sin((1-t)*th)*v + Math.sin(t*th)*qb[i]) / s); }
+    const n = Math.hypot(...q); return M.fromQ(q.map(v => v/n)); },
+  ypr(R) { const f = M.v(R, [0,0,1]); const yaw = Math.atan2(f[0], f[2]) / DEG, pitch = Math.asin(-f[1]) / DEG;
+    const up = M.v(R, [0,-1,0]); // Kamera-oben in Welt
+    const right = [Math.cos(yaw*DEG), 0, -Math.sin(yaw*DEG)];
+    const roll = Math.atan2(up[0]*right[0]+up[2]*right[2], -up[1]) / DEG; return [yaw, pitch, roll]; }
+};
+// Horn: beste Drehung R mit R*a_i ≈ b_i (Quaternion, Jacobi-Eigenwerte)
+function hornRot(A, B, idx) {
+  let S = [0,0,0,0,0,0,0,0,0];
+  for (const i of idx) { const a = A[i], b = B[i]; for (let r = 0; r < 3; r++) for (let c = 0; c < 3; c++) S[r*3+c] += a[r]*b[c]; }
+  const [Sxx,Sxy,Sxz,Syx,Syy,Syz,Szx,Szy,Szz] = S;
+  const N = [
+    [Sxx+Syy+Szz, Syz-Szy, Szx-Sxz, Sxy-Syx],
+    [Syz-Szy, Sxx-Syy-Szz, Sxy+Syx, Szx+Sxz],
+    [Szx-Sxz, Sxy+Syx, -Sxx+Syy-Szz, Syz+Szy],
+    [Sxy-Syx, Szx+Sxz, Syz+Szy, -Sxx-Syy+Szz]];
+  const V = [[1,0,0,0],[0,1,0,0],[0,0,1,0],[0,0,0,1]];
+  for (let sweep = 0; sweep < 12; sweep++) {
+    for (let p = 0; p < 3; p++) for (let q = p+1; q < 4; q++) {
+      if (Math.abs(N[p][q]) < 1e-12) continue;
+      const th = (N[q][q] - N[p][p]) / (2*N[p][q]);
+      const t = Math.sign(th || 1) / (Math.abs(th) + Math.sqrt(th*th + 1));
+      const c = 1/Math.sqrt(t*t+1), s = t*c;
+      for (let k = 0; k < 4; k++) { const a = N[k][p], b = N[k][q]; N[k][p] = c*a - s*b; N[k][q] = s*a + c*b; }
+      for (let k = 0; k < 4; k++) { const a = N[p][k], b = N[q][k]; N[p][k] = c*a - s*b; N[q][k] = s*a + c*b; }
+      for (let k = 0; k < 4; k++) { const a = V[k][p], b = V[k][q]; V[k][p] = c*a - s*b; V[k][q] = s*a + c*b; }
+    }
+  }
+  let best = 0; for (let i = 1; i < 4; i++) if (N[i][i] > N[best][best]) best = i;
+  const q = [V[0][best], V[1][best], V[2][best], V[3][best]];
+  return M.fromQ(q);
+}
+// Pixel -> Strahl (Kamera), mit einfacher radialer Verzeichnung wie in der Kalibrierung
+function pixRay(x, y, f, cx, cy, k1) {
+  const nx = (x - cx) / f, ny = (y - cy) / f, s = 1 + k1 * (nx*nx + ny*ny);
+  const v = [nx*s, ny*s, 1]; const n = Math.hypot(v[0], v[1], v[2]); return [v[0]/n, v[1]/n, v[2]/n];
+}
+// Strahl (Kamera) -> Pixel
+function rayPix(pc, f, cx, cy, k1) {
+  if (pc[2] <= 0.05) return null;
+  const xu = pc[0]/pc[2], yu = pc[1]/pc[2]; let xd = xu, yd = yu;
+  for (let i = 0; i < 4; i++) { const s = 1 + k1*(xd*xd + yd*yd); xd = xu/s; yd = yu/s; }
+  return [f*xd + cx, f*yd + cy];
+}
+function dirFromLonLat(lon, lat) { lon *= DEG; lat *= DEG; return [Math.cos(lat)*Math.sin(lon), -Math.sin(lat), Math.cos(lat)*Math.cos(lon)]; }
+
+// ------------------------------------------------------------------ Zustand
+const S = {
+  db: null,            // {desc:Uint8Array, rays:Float32Array, n}
+  dbMat: null, orb: null, bf: null,
+  panoTex: null, edgeTex: null,
+  camOn: false, vw: 0, vh: 0,
+  focalNorm: null,     // f / Bildbreite der Live-Kamera
+  sensor: false, Rdev: null, lastSensorT: 0,
+  C: null,             // Korrektur: Welt <- Sensorwelt
+  Rcur: null, Rvps: null, lastFix: 0, fixCount: 0,
+  apply: true, overlay: 'edges', opacity: 0.85, showPins: true, showRing: true, showHud: true,
+  last: {}, log: [], busy: false, pinMode: false,
+  hist: [],            // Sensorverlauf {t, R} für den Zeitabgleich
+  lag: 60, lagCost: NaN, lagN: 0,   // ms: so viel älter ist das Kamerabild als der Sensorwert
+  frameT: null, capT: false,        // Aufnahmezeit des aktuellen Kamerabilds (falls der Browser sie liefert)
+  fixes: [],           // letzte gute Abgleiche {t, R} für die Verzögerungsschätzung
+  k1: REF.k1,          // Linsenverzeichnung der Live-Kamera
+  pins: JSON.parse(localStorage.getItem('vps_pins_naunyn38_v2') || 'null') || REF.pins.slice(),
+};
+const $ = id => document.getElementById(id);
+function msg(t, ms = 2500) { const m = $('msg'); m.textContent = t; m.style.display = 'block'; clearTimeout(msg.t); if (ms) msg.t = setTimeout(() => m.style.display = 'none', ms); }
+
+// ------------------------------------------------------------------ OpenCV laden
+async function loadCv() {
+  let last;
+  for (const u of CV_URLS) { try { CV_URL = u; return await loadCvFrom(u); } catch (e) { last = e; } }
+  throw last;
+}
+function loadCvFrom(url) {
+  return new Promise((res, rej) => {
+    const s = document.createElement('script'); s.src = url; s.async = true;
+    s.onload = async () => {
+      try {
+        let c = window.cv;
+        if (c && !c.Mat && typeof c.then === 'function') c = await new Promise(r => c.then(m => { delete m.then; r(m); }));
+        if (!c.Mat) await new Promise(r => c.onRuntimeInitialized = r);
+        window.cv = c; res(c);
+      } catch (e) { rej(e); }
+    };
+    s.onerror = () => rej(new Error('OpenCV konnte nicht geladen werden'));
+    document.head.appendChild(s);
+  });
+}
+
+// ------------------------------------------------------------------ WebGL
+const glc = $('gl');
+const gl = glc.getContext('webgl2', { antialias: false, preserveDrawingBuffer: false });
+if (!gl) alert('WebGL2 wird nicht unterstützt.');
+function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+function prog(vs, fs) { const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); return p; }
+const VS = `#version 300 es
+in vec2 p; void main(){ gl_Position = vec4(p,0.,1.); }`;
+const quad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+function drawQuad(p) { const l = gl.getAttribLocation(p, 'p'); gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 2, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); }
+// Panorama-Aufbau: jedes Referenzbild ins Equirect, Tiefe = 1 - Gewicht (mittigstes Bild gewinnt)
+const pPano = prog(VS, `#version 300 es
+precision highp float;
+uniform sampler2D img; uniform sampler2D edg; uniform mat3 Rt; uniform vec2 size; uniform float f; uniform float k1; uniform vec2 outSize;
+layout(location=0) out vec4 o; layout(location=1) out vec4 o2;
+void main(){
+  vec2 q = gl_FragCoord.xy / outSize;
+  float lon = q.x*6.2831853 - 3.1415927, lat = 1.5707963 - q.y*3.1415927;
+  vec3 d = vec3(cos(lat)*sin(lon), -sin(lat), cos(lat)*cos(lon));
+  vec3 pc = Rt * d;
+  if (pc.z < 0.1) discard;
+  vec2 u = pc.xy / pc.z;
+  if (abs(u.x) > 0.45 || abs(u.y) > 0.75) discard;
+  vec2 dd = u; for (int i=0;i<4;i++){ dd = u / (1.0 + k1*dot(dd,dd)); }
+  vec2 px = f*dd + size*0.5;
+  if (px.x < 0.0 || px.y < 0.0 || px.x > size.x-1.0 || px.y > size.y-1.0) discard;
+  vec2 w = 1.0 - abs(px - size*0.5)/(size*0.5);
+  gl_FragDepth = 1.0 - w.x*w.y;
+  o = vec4(texture(img, px/size).rgb, 1.0);
+  o2 = vec4(texture(edg, px/size).r, 0.0, 0.0, 1.0);
+}`);
+// Live-Ansicht: Kamera als Hintergrund, darüber Kanten oder Panorama aus der aktuellen Blickrichtung
+const pView = prog(VS, `#version 300 es
+precision highp float;
+uniform sampler2D cam; uniform sampler2D ovl; uniform mat3 R; uniform vec2 view; uniform vec2 vsize; uniform float scale; uniform float f; uniform float k1;
+uniform int mode; uniform float opac; uniform int hasPose;
+out vec4 o;
+void main(){
+  vec2 sp = vec2(gl_FragCoord.x, view.y - gl_FragCoord.y);
+  vec2 px = (sp - view*0.5)/scale + vsize*0.5;
+  vec3 c = texture(cam, px/vsize).rgb;
+  if (mode > 0 && hasPose == 1) {
+    vec2 n = (px - vsize*0.5)/f; float s = 1.0 + k1*dot(n,n);
+    vec3 d = normalize(R * vec3(n*s, 1.0));
+    float lon = atan(d.x, d.z), lat = asin(clamp(-d.y,-1.,1.));
+    vec2 t = vec2((lon + 3.1415927)/6.2831853, (1.5707963 - lat)/3.1415927);
+    vec4 ov = texture(ovl, t);
+    if (mode == 1) c = mix(c, vec3(1.0,0.17,0.84), ov.a*opac);
+    else c = mix(c, ov.rgb, ov.a*opac);
+  }
+  o = vec4(c, 1.0);
+}`);
+function newTex(filter = gl.LINEAR) { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; }
+const camTex = newTex();
+function setU(p, name, type, ...v) { const l = gl.getUniformLocation(p, name); if (l === null) return; gl['uniform' + type](l, ...v); }
+function mat3GL(R) { return new Float32Array([R[0],R[3],R[6],R[1],R[4],R[7],R[2],R[5],R[8]]); } // spaltenweise
+
+// ------------------------------------------------------------------ Speicher (IndexedDB)
+const IDB = {
+  open() { return new Promise((res, rej) => { const r = indexedDB.open('vps-test', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); },
+  async get(k) { const db = await IDB.open(); return new Promise(res => { const r = db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => res(r.result); r.onerror = () => res(undefined); }); },
+  async set(k, v) { const db = await IDB.open(); return new Promise(res => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(v, k); tx.oncomplete = () => res(true); tx.onerror = () => res(false); }); }
+};
+const REF_KEY = 'naunyn38-v1';
+const DATA_URL = '/vps-daten/';
+// Fertige Referenz vom Server laden (per FTP in /vps-daten/ abgelegt); im Browser zwischenspeichern
+async function loadRemote() {
+  if (new URLSearchParams(location.search).has('noremote')) return null;
+  let meta;
+  try { const r = await fetch(DATA_URL + 'ref_meta.json', { cache: 'no-store' }); if (!r.ok) return null; meta = await r.json(); } catch (e) { return null; }
+  const stored = await IDB.get(REF_KEY).catch(() => null);
+  if (stored && stored.created === meta.created && stored.source === 'server') return stored;
+  $('refState').textContent = 'Lade Referenz vom Server …';
+  const get = async (f, type) => { const r = await fetch(DATA_URL + f + '?v=' + encodeURIComponent(meta.created)); if (!r.ok) throw new Error(f + ' fehlt (' + r.status + ')'); return type === 'blob' ? r.blob() : r.arrayBuffer(); };
+  const [d, ry, pano, edges] = await Promise.all([get('ref_desc.bin'), get('ref_rays.bin'), get('pano.jpg', 'blob'), get('edges.png', 'blob')]);
+  const desc = new Uint8Array(d), rays = new Float32Array(ry);
+  if (desc.length !== meta.n * 32 || rays.length !== meta.n * 3) throw new Error('Referenzdateien passen nicht zusammen');
+  const data = { desc, rays, n: meta.n, pano, edges, PW: meta.PW, PH: meta.PH, created: meta.created, source: 'server' };
+  await IDB.set(REF_KEY, data);
+  return data;
+}
+
+// ------------------------------------------------------------------ Referenz aus dem Video aufbauen
+async function buildFromVideo(file) {
+  const v = document.createElement('video'); v.muted = true; v.playsInline = true; v.preload = 'auto';
+  v.src = URL.createObjectURL(file);
+  await new Promise((res, rej) => { v.onloadedmetadata = res; v.onerror = () => rej(new Error('Video lässt sich nicht öffnen')); });
+  const W = REF.w, H = REF.h;
+  if (Math.abs(v.videoWidth / v.videoHeight - W / H) > 0.02) throw new Error(`Seitenverhältnis passt nicht (${v.videoWidth}×${v.videoHeight}). Bitte das Drehvideo im Hochformat wählen.`);
+  const cnv = document.createElement('canvas'); cnv.width = W; cnv.height = H; const cx = cnv.getContext('2d', { willReadFrequently: true });
+  // Ziel-Panorama
+  const maxRB = gl.getParameter(gl.MAX_RENDERBUFFER_SIZE), maxT = gl.getParameter(gl.MAX_TEXTURE_SIZE);
+  const PW = Math.min(PANO_W, maxRB, maxT), PH = PW / 2;
+  const panoT = newTex(); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, PW, PH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  const fb = gl.createFramebuffer(); gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
+  gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, panoT, 0);
+  const edgeT = newTex(); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, PW, PH, 0, gl.RGBA, gl.UNSIGNED_BYTE, null);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, edgeT, 0);
+  gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+  const rb = gl.createRenderbuffer(); gl.bindRenderbuffer(gl.RENDERBUFFER, rb); gl.renderbufferStorage(gl.RENDERBUFFER, gl.DEPTH_COMPONENT24, PW, PH);
+  gl.framebufferRenderbuffer(gl.FRAMEBUFFER, gl.DEPTH_ATTACHMENT, gl.RENDERBUFFER, rb);
+  gl.viewport(0, 0, PW, PH); gl.clearColor(0, 0, 0, 0); gl.clearDepth(1); gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LESS);
+  const frameT = newTex(); const frameE = newTex();
+  const orb = new cv.ORB(500);
+  const descs = [], rays = [];
+  const prog_ = $('prog'); prog_.style.display = 'block';
+  for (let i = 0; i < REF.frames.length; i++) {
+    const fr = REF.frames[i];
+    v.currentTime = Math.min(fr.t + 0.004, v.duration - 0.05);
+    await new Promise(res => { v.onseeked = res; });
+    if (v.requestVideoFrameCallback) await Promise.race([new Promise(r => v.requestVideoFrameCallback(r)), new Promise(r => setTimeout(r, 120))]);
+    cx.drawImage(v, 0, 0, W, H);
+    const im = cv.matFromImageData(cx.getImageData(0, 0, W, H)); const g = new cv.Mat(); cv.cvtColor(im, g, cv.COLOR_RGBA2GRAY);
+    const ed = frameEdges(g);
+    // Panorama
+    gl.bindFramebuffer(gl.FRAMEBUFFER, fb); gl.viewport(0, 0, PW, PH);
+    gl.useProgram(pPano); gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, frameT);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cnv);
+    gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, frameE); gl.pixelStorei(gl.UNPACK_ALIGNMENT, 1);
+    gl.texImage2D(gl.TEXTURE_2D, 0, gl.R8, W, H, 0, gl.RED, gl.UNSIGNED_BYTE, ed);
+    setU(pPano, 'img', '1i', 0); setU(pPano, 'edg', '1i', 1); gl.uniformMatrix3fv(gl.getUniformLocation(pPano, 'Rt'), false, mat3GL(M.T(fr.R)));
+    setU(pPano, 'size', '2f', W, H); setU(pPano, 'f', '1f', REF.f); setU(pPano, 'k1', '1f', REF.k1); setU(pPano, 'outSize', '2f', PW, PH);
+    drawQuad(pPano);
+    // Merkmale
+    const kp = new cv.KeyPointVector(), de = new cv.Mat(), none = new cv.Mat();
+    orb.detectAndCompute(g, none, kp, de);
+    for (let k = 0; k < kp.size(); k++) {
+      const pt = kp.get(k).pt; const r = M.v(fr.R, pixRay(pt.x, pt.y, REF.f, W/2, H/2, REF.k1));
+      rays.push(r[0], r[1], r[2]);
+    }
+    descs.push(new Uint8Array(de.data));
+    im.delete(); g.delete(); kp.delete(); de.delete(); none.delete();
+    prog_.value = (i + 1) / REF.frames.length;
+    $('refState').textContent = `Referenz wird aufgebaut: Bild ${i+1} von ${REF.frames.length}`;
+  }
+  orb.delete(); gl.disable(gl.DEPTH_TEST);
+  const n = rays.length / 3; const desc = new Uint8Array(n * 32); let o = 0; for (const d of descs) { desc.set(d, o); o += d.length; }
+  // Panorama auslesen -> Kanten
+  const px = new Uint8Array(PW * PH * 4); gl.readBuffer(gl.COLOR_ATTACHMENT0); gl.readPixels(0, 0, PW, PH, gl.RGBA, gl.UNSIGNED_BYTE, px);
+  const ex = new Uint8Array(PW * PH * 4); gl.readBuffer(gl.COLOR_ATTACHMENT1); gl.readPixels(0, 0, PW, PH, gl.RGBA, gl.UNSIGNED_BYTE, ex);
+  gl.readBuffer(gl.COLOR_ATTACHMENT0);
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.deleteFramebuffer(fb); gl.deleteRenderbuffer(rb); [frameT, frameE, edgeT].forEach(t => gl.deleteTexture(t));
+  for (let i = 0; i < PW*PH; i++) { const on = ex[i*4] > 90; ex[i*4] = 255; ex[i*4+1] = 43; ex[i*4+2] = 214; ex[i*4+3] = on ? 255 : 0; }
+  const panoBlob = await rgbaToBlob(px, PW, PH, 'image/jpeg');
+  const edgeBlob = await rgbaToBlob(ex, PW, PH, 'image/png');
+  URL.revokeObjectURL(v.src);
+  const data = { desc, rays: new Float32Array(rays), n, pano: panoBlob, edges: edgeBlob, PW, PH, created: new Date().toISOString() };
+  await IDB.set(REF_KEY, data);
+  gl.deleteTexture(panoT);
+  return data;
+}
+// Kanten eines Einzelbilds: Canny, dichtes Gewirr (Laub, Pflaster, Äste) entfernen, dann nur gerade Linien behalten
+function frameEdges(g) {
+  const W = g.cols, H = g.rows;
+  const b = new cv.Mat(); cv.GaussianBlur(g, b, new cv.Size(5, 5), 1.4);
+  const e = new cv.Mat(); cv.Canny(b, e, 50, 140);
+  const ef = new cv.Mat(); e.convertTo(ef, cv.CV_32F, 1/255);
+  const d = new cv.Mat(); cv.boxFilter(ef, d, -1, new cv.Size(25, 25));
+  for (let i = 0; i < W*H; i++) if (d.data32F[i] > 0.12) e.data[i] = 0;
+  // nur gerade Linien behalten (Fenster, Gesimse, Hausecken), Äste und Laub fallen weg
+  const lines = new cv.Mat(); cv.HoughLinesP(e, lines, 1, Math.PI / 180, 22, 28, 3);
+  const o = cv.Mat.zeros(H, W, cv.CV_8U); const white = new cv.Scalar(255);
+  for (let i = 0; i < lines.rows; i++) { const l = lines.data32S.subarray(i*4, i*4+4); cv.line(o, new cv.Point(l[0], l[1]), new cv.Point(l[2], l[3]), white, 2); }
+  const out = new Uint8Array(o.data);
+  [b, e, ef, d, lines, o].forEach(m => m.delete());
+  return out;
+}
+function rgbaToBlob(px, W, H, type) {
+  const c = document.createElement('canvas'); c.width = W; c.height = H; const x = c.getContext('2d');
+  const id = new ImageData(new Uint8ClampedArray(px.buffer, px.byteOffset, W*H*4), W, H); x.putImageData(id, 0, 0);
+  return new Promise(res => c.toBlob(res, type, 0.9));
+}
+async function loadTexFromBlob(blob) {
+  const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' });
+  const t = newTex(); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+  gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp); bmp.close && bmp.close(); return t;
+}
+async function activateRef(data) {
+  S.db = data;
+  S.panoTex = await loadTexFromBlob(data.pano);
+  S.edgeTex = await loadTexFromBlob(data.edges);
+  S.workerDb = false; worker.postMessage({ type: 'db', n: data.n, desc: data.desc });
+  $('refState').textContent = `Referenz bereit: ${data.n} Merkmale, Panorama ${data.PW}×${data.PH} (${new Date(data.created).toLocaleString('de-DE')}).`;
+  $('go').disabled = false;
+}
+
+// ------------------------------------------------------------------ Kamera und Sensor
+const cam = document.createElement('video'); cam.playsInline = true; cam.muted = true; cam.autoplay = true;
+async function startCam() {
+  const st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+  cam.srcObject = st; await cam.play();
+  await new Promise(r => { const chk = () => cam.videoWidth ? r() : setTimeout(chk, 50); chk(); });
+  S.vw = cam.videoWidth; S.vh = cam.videoHeight; S.camOn = true;
+  if (cam.requestVideoFrameCallback) {
+    const cb = (now, meta) => { const t = meta.captureTime || meta.receiveTime; if (t > 0 && Math.abs(t - performance.now()) < 5000) { S.frameT = t; if (!S.capT) { S.capT = true; S.lag = 0; } } cam.requestVideoFrameCallback(cb); };
+    cam.requestVideoFrameCallback(cb);
+  }
+  const k1s = parseFloat(localStorage.getItem(`vps_k1_${cam.videoWidth}x${cam.videoHeight}`)); if (isFinite(k1s)) S.k1 = k1s;
+  const key = `vps_focal_${S.vw}x${S.vh}`; const fn = parseFloat(localStorage.getItem(key));
+  S.focalNorm = isFinite(fn) ? fn : null; S.focalKey = key;
+  if (S.vw > S.vh) msg('Bitte das Handy hochkant halten.', 4000);
+  const lagS = parseFloat(localStorage.getItem('vps_lag')); if (isFinite(lagS) && !S.capT) S.lag = lagS;
+}
+async function startSensor() {
+  try { if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) { const r = await DeviceOrientationEvent.requestPermission(); if (r !== 'granted') msg('Bewegungssensor nicht freigegeben – nur Bildabgleich.', 4000); } } catch (e) { }
+  window.addEventListener('deviceorientation', e => {
+    if (e.alpha === null) return;
+    const a = e.alpha*DEG, b = e.beta*DEG, g = e.gamma*DEG;
+    const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cg = Math.cos(g), sg = Math.sin(g);
+    const Rz = [ca,-sa,0, sa,ca,0, 0,0,1], Rx = [1,0,0, 0,cb,-sb, 0,sb,cb], Ry = [cg,0,sg, 0,1,0, -sg,0,cg];
+    let Rd = M.mul(M.mul(Rz, Rx), Ry);
+    const ang = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * DEG;
+    if (ang) { const c = Math.cos(-ang), s = Math.sin(-ang); Rd = M.mul(Rd, [c,-s,0, s,c,0, 0,0,1]); }
+    // Erde (Ost, Nord, oben) -> Panorama-Welt (x, y unten, z), Kamera: x rechts, y unten, z nach vorn
+    const A = [1,0,0, 0,0,-1, 0,1,0], D = [1,0,0, 0,-1,0, 0,0,-1];
+    S.Rdev = M.mul(M.mul(A, Rd), D); S.sensor = true; S.lastSensorT = performance.now();
+    let t = e.timeStamp; if (!(t > 0) || Math.abs(t - performance.now()) > 5000) t = performance.now();
+    S.hist.push({ t, R: S.Rdev });
+    while (S.hist.length && S.hist[0].t < t - 30000) S.hist.shift();
+  });
+}
+// Sensorlage zum Zeitpunkt t (ms, performance.now-Uhr), zwischen zwei Messungen interpoliert
+function sensorAt(t) {
+  const h = S.hist; if (!h.length) return S.Rdev;
+  if (t <= h[0].t) return h[0].R; if (t >= h[h.length-1].t) return h[h.length-1].R;
+  let lo = 0, hi = h.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (h[m].t <= t) lo = m; else hi = m; }
+  const a = h[lo], b = h[hi]; return M.slerp(a.R, b.R, (t - a.t) / Math.max(1e-6, b.t - a.t));
+}
+// Zeit des angezeigten Kamerabilds
+function frameTime() { return S.capT && S.frameT ? S.frameT : performance.now(); }
+function currentPose(t) {
+  if (S.sensor && S.Rdev && S.C && performance.now() - S.lastSensorT < 1000) return M.mul(S.C, sensorAt((t ?? frameTime()) - S.lag));
+  return S.Rvps;
+}
+// Drehgeschwindigkeit (°/s) laut Sensor um Zeitpunkt t
+function sensorRate(t) { if (S.hist.length < 2) return NaN; const a = sensorAt(t - 60), b = sensorAt(t + 60); return M.angle(a, b) / 0.12; }
+// Verzögerung zwischen Kamerabild und Sensor schätzen: relative Drehung zwischen zwei Abgleichen
+// muss zur relativen Drehung des Sensors passen (unabhängig von der Ausrichtung zur Welt)
+function estimateLag() {
+  const F = S.fixes; const pairs = [];
+  for (let i = 1; i < F.length; i++) { const a = F[i-1], b = F[i]; if (b.t - a.t > 3000) continue;
+    const rv = M.mul(M.T(a.R), b.R); if (M.angle(M.I, rv) < 2) continue; pairs.push([a, b, rv]); }
+  if (pairs.length < 5) return;
+  const cost = L => { const e = pairs.map(([a, b, rv]) => { const sa = sensorAt(a.t - L), sb = sensorAt(b.t - L); return M.angle(M.mul(M.T(sa), sb), rv); }).sort((x, y) => x - y); return e[e.length >> 1]; };
+  let best = S.lag, bc = cost(S.lag); const cur = bc;
+  for (let L = -100; L <= 400; L += 10) { const c = cost(L); if (c < bc) { bc = c; best = L; } }
+  if (bc < cur - 0.05) S.lag = Math.round(0.5 * S.lag + 0.5 * best);
+  S.lagCost = bc; S.lagN = pairs.length;
+}
+
+
+// ------------------------------------------------------------------ Hintergrund-Thread für Merkmale und Vergleich
+const WORKER_SRC = `
+let cv, orb, bf, db = null;
+self.onmessage = async (e) => {
+  const m = e.data;
+  try {
+    if (m.type === 'init') {
+      importScripts(m.cvUrl);
+      let c = self.cv;
+      if (c && !c.Mat && typeof c.then === 'function') c = await new Promise(r => c.then(x => { delete x.then; r(x); }));
+      if (!c.Mat) await new Promise(r => c.onRuntimeInitialized = r);
+      cv = c; orb = new cv.ORB(1000); bf = new cv.BFMatcher(cv.NORM_HAMMING, false);
+      postMessage({ type: 'ready' });
+    } else if (m.type === 'db') {
+      if (db) db.delete(); db = new cv.Mat(m.n, 32, cv.CV_8U); db.data.set(m.desc); postMessage({ type: 'dbok' });
+    } else if (m.type === 'q') {
+      const t0 = performance.now();
+      const im = cv.matFromImageData(m.img); const g = new cv.Mat(); cv.cvtColor(im, g, cv.COLOR_RGBA2GRAY);
+      const kp = new cv.KeyPointVector(), de = new cv.Mat(), none = new cv.Mat();
+      orb.detectAndCompute(g, none, kp, de);
+      const pts = [], idx = [];
+      if (de.rows > 0 && db) {
+        const mm = new cv.DMatchVectorVector(); bf.knnMatch(de, db, mm, 2);
+        for (let i = 0; i < mm.size(); i++) { const mv = mm.get(i);
+          if (mv.size() >= 2) { const a = mv.get(0), b = mv.get(1);
+            if (a.distance < 0.8 * b.distance) { const p = kp.get(a.queryIdx).pt; pts.push(p.x, p.y); idx.push(a.trainIdx); } }
+          mv.delete(); }
+        mm.delete();
+      }
+      im.delete(); g.delete(); kp.delete(); de.delete(); none.delete();
+      const P = new Float32Array(pts), I = new Int32Array(idx);
+      postMessage({ type: 'res', id: m.id, pts: P, idx: I, ms: performance.now() - t0 }, [P.buffer, I.buffer]);
+    }
+  } catch (err) { postMessage({ type: 'err', id: m.id, msg: String(err && err.message || err) }); }
+};`;
+let worker = null; const wWait = {};
+function startWorker() {
+  return new Promise((res, rej) => {
+    worker = new Worker(URL.createObjectURL(new Blob([WORKER_SRC], { type: 'text/javascript' })));
+    worker.onmessage = e => { const m = e.data;
+      if (m.type === 'ready') res();
+      else if (m.type === 'dbok') { S.workerDb = true; }
+      else if (m.type === 'res' || m.type === 'err') { const cb = wWait[m.id]; delete wWait[m.id]; cb && cb(m); } };
+    worker.onerror = e => rej(new Error('Hintergrund-Thread: ' + e.message));
+    worker.postMessage({ type: 'init', cvUrl: new URL(CV_URL, location.href).href });
+  });
+}
+
+// ------------------------------------------------------------------ Abgleich (VPS)
+const qc = document.createElement('canvas'); const qx = qc.getContext('2d', { willReadFrequently: true });
+let qid = 0;
+function vps(opts = {}) {
+  if (!S.camOn || !S.workerDb || S.busy || cam.readyState < 2) return;
+  S.busy = true; const t0 = performance.now();
+  const tcap = frameTime();                         // Zeitpunkt des Kamerabilds
+  const Rs = S.Rdev && S.hist.length ? sensorAt(tcap - S.lag) : null;   // Sensor zum Bildzeitpunkt
+  const Rpred = currentPose(tcap);
+  const qw = 720, sc = qw / S.vw, qh = Math.round(S.vh * sc);
+  qc.width = qw; qc.height = qh; qx.drawImage(cam, 0, 0, qw, qh);
+  const img = qx.getImageData(0, 0, qw, qh);
+  const id = ++qid;
+  wWait[id] = m => { try { solve(m, { opts, Rs, Rpred, t0, qw, qh, tcap }); } finally { S.busy = false; } };
+  worker.postMessage({ type: 'q', id, img }, [img.data.buffer]);
+}
+function solve(m, c) {
+  const rec = { time: new Date().toISOString(), pairs: 0, inliers: 0, residual: NaN, errBefore: NaN, ms: 0, focalNorm: S.focalNorm, applied: S.apply, sensor: !!c.Rs, ok: false,
+    rate: S.hist.length ? sensorRate(c.tcap - S.lag) : NaN, lag: S.lag, capT: S.capT, warmup: S.fixCount < 3 };
+  if (m.type === 'err') { rec.error = m.msg; S.last = rec; S.log.push(rec); return; }
+  const pts = [], B = [];
+  for (let i = 0; i < m.idx.length; i++) { const j = m.idx[i]; pts.push([m.pts[2*i], m.pts[2*i+1]]); B.push([S.db.rays[j*3], S.db.rays[j*3+1], S.db.rays[j*3+2]]); }
+  rec.pairs = pts.length; const { qw, qh, opts, Rs, Rpred } = c;
+  if (pts.length >= 15) {
+    if (!S.focalNorm || opts.recal) {
+      // Bildwinkel grob, dann Bildwinkel und Linsenverzeichnung gemeinsam fein bestimmen
+      const fnGuess = REF.f / REF.w; let best = null;
+      for (let s = 0.55; s <= 1.8; s *= 1.04) { const r = ransac(pts, B, fnGuess*s*qw, qw, qh, 150, 1.0, REF.k1); if (!best || r.n > best.n) best = { n: r.n, fn: fnGuess*s }; }
+      if (best.n >= 25) {
+        let fine = { n: -1, res: 9 };
+        for (let k1 = -0.14; k1 <= 0.101; k1 += 0.02) for (let s = 0.96; s <= 1.041; s += 0.005) {
+          const fn = best.fn*s, r = ransac(pts, B, fn*qw, qw, qh, 120, 0.4, k1);
+          if (r.n > fine.n) fine = { n: r.n, fn, k1, R: r.R, A: r.A, inl: r.inl };
+        }
+        S.focalNorm = fine.fn; S.k1 = +fine.k1.toFixed(3);
+        localStorage.setItem(S.focalKey, S.focalNorm); localStorage.setItem(`vps_k1_${S.vw}x${S.vh}`, S.k1);
+        msg(`Bildwinkel bestimmt: ${hfov().toFixed(1)}° breit, Verzeichnung ${S.k1.toFixed(2)}`);
+      }
+    }
+    if (S.focalNorm) {
+      const f = S.focalNorm * qw;
+      const r = ransac(pts, B, f, qw, qh, 250, 0.8, S.k1);
+      if (r.n >= 20 && r.n >= 0.25 * pts.length) {
+        let inl = r.inl, R = r.R;
+        for (let it = 0; it < 3; it++) { const R2 = hornRot(r.A, B, inl); const inl2 = inliersOf(R2, r.A, B, 0.5); if (inl2.length < 10) break; R = R2; inl = inl2; }
+        const res = inl.map(i => { const p = M.v(R, r.A[i]); return Math.acos(Math.min(1, p[0]*B[i][0]+p[1]*B[i][1]+p[2]*B[i][2])) / DEG; }).sort((a, b) => a - b);
+        rec.inliers = inl.length; rec.residual = res[res.length >> 1];
+        if (Rpred && Rs && S.fixCount > 0) rec.errBefore = M.angle(Rpred, R);
+        S.Rvps = R; S.lastFix = performance.now(); rec.ok = true;
+        if (S.sensor) { S.fixes.push({ t: c.tcap, R }); if (S.fixes.length > 25) S.fixes.shift(); estimateLag(); if (!S.capT) localStorage.setItem('vps_lag', S.lag); }
+        if (Rs) { const Cnew = M.mul(R, M.T(Rs)); if (!S.C || S.fixCount === 0) S.C = Cnew; else if (S.apply || opts.force) S.C = M.slerp(S.C, Cnew, 0.6); }
+        S.fixCount++;
+        const [y, p, ro] = M.ypr(R); rec.yaw = y; rec.pitch = p; rec.roll = ro;
+      } else rec.inliers = r.n;
+    }
+  }
+  rec.ms = performance.now() - c.t0; rec.focalNorm = S.focalNorm; rec.k1 = S.k1; rec.lag = S.lag; S.last = rec; S.log.push(rec);
+  if (opts.notify) msg(rec.ok ? `Abgeglichen: ${rec.inliers} Merkmale, Restfehler ${rec.residual.toFixed(2)}°` : 'Kein sicherer Abgleich – auf Fassaden richten und nochmal');
+}
+function inliersOf(R, A, B, thDeg) { const c = Math.cos(thDeg*DEG), o = []; for (let i = 0; i < A.length; i++) { const p = M.v(R, A[i]); if (p[0]*B[i][0]+p[1]*B[i][1]+p[2]*B[i][2] > c) o.push(i); } return o; }
+function ransac(pts, B, f, w, h, iters, thDeg, k1) {
+  const A = pts.map(p => pixRay(p[0], p[1], f, w/2, h/2, k1));
+  let best = { n: -1 };
+  for (let k = 0; k < iters; k++) {
+    const i = (Math.random() * A.length) | 0; let j = (Math.random() * A.length) | 0; if (i === j) continue;
+    const dA = A[i][0]*A[j][0]+A[i][1]*A[j][1]+A[i][2]*A[j][2], dB = B[i][0]*B[j][0]+B[i][1]*B[j][1]+B[i][2]*B[j][2];
+    if (Math.abs(Math.acos(Math.min(1, dA)) - Math.acos(Math.min(1, dB))) > 1.5*DEG || dA > Math.cos(1*DEG)) continue;
+    const R = hornRot(A, B, [i, j]); const inl = inliersOf(R, A, B, thDeg);
+    if (inl.length > best.n) best = { n: inl.length, inl, R };
+  }
+  best.A = A; if (best.n < 0) { best.n = 0; best.inl = []; } return best;
+}
+function hfov() { return 2 * Math.atan(0.5 / S.focalNorm) / DEG; }
+
+// ------------------------------------------------------------------ Zeichnen
+const hud = $('hud'); const hx = hud.getContext('2d');
+let dpr = Math.min(window.devicePixelRatio || 1, 2);
+function resize() { dpr = Math.min(window.devicePixelRatio || 1, 2); for (const c of [glc, hud]) { c.width = innerWidth * dpr; c.height = innerHeight * dpr; } }
+addEventListener('resize', resize); resize();
+function viewParams() {
+  const W = glc.width, H = glc.height; const scale = Math.max(W / S.vw, H / S.vh);
+  return { W, H, scale, f: (S.focalNorm || REF.f / REF.w) * S.vw };
+}
+function worldToScreen(R, d, vp) {
+  const pc = M.v(M.T(R), d); const p = rayPix(pc, vp.f, S.vw/2, S.vh/2, S.k1); if (!p) return null;
+  return [(p[0] - S.vw/2) * vp.scale + vp.W/2, (p[1] - S.vh/2) * vp.scale + vp.H/2];
+}
+function screenToWorld(R, sx, sy, vp) {
+  const px = (sx - vp.W/2) / vp.scale + S.vw/2, py = (sy - vp.H/2) / vp.scale + S.vh/2;
+  return M.v(R, pixRay(px, py, vp.f, S.vw/2, S.vh/2, S.k1));
+}
+function frame() {
+  requestAnimationFrame(frame);
+  if (!S.camOn) return;
+  const vp = viewParams(); const R = currentPose();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, vp.W, vp.H);
+  gl.useProgram(pView);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, camTex);
+  if (cam.readyState >= 2) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cam);
+  let mode = { off: 0, edges: 1, pano: 2, blink: 2 }[S.overlay];
+  let op = S.opacity; if (S.overlay === 'blink') op = (Math.floor(performance.now() / 500) % 2) ? 1 : 0;
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, S.overlay === 'edges' ? S.edgeTex : S.panoTex);
+  setU(pView, 'cam', '1i', 0); setU(pView, 'ovl', '1i', 1);
+  gl.uniformMatrix3fv(gl.getUniformLocation(pView, 'R'), false, mat3GL(R || M.I));
+  setU(pView, 'view', '2f', vp.W, vp.H); setU(pView, 'vsize', '2f', S.vw, S.vh); setU(pView, 'scale', '1f', vp.scale);
+  setU(pView, 'f', '1f', vp.f); setU(pView, 'k1', '1f', S.k1); setU(pView, 'mode', '1i', mode); setU(pView, 'opac', '1f', op); setU(pView, 'hasPose', '1i', R ? 1 : 0);
+  drawQuad(pView);
+  // HUD
+  hx.clearRect(0, 0, hud.width, hud.height);
+  if (R && S.showRing) drawRing(R, vp);
+  if (R && S.showPins) drawPins(R, vp);
+  if (S.showHud) drawHud(R);
+  if (S.pinMode) { hx.fillStyle = '#ff2bd6'; hx.font = `${15*dpr}px system-ui`; hx.fillText('Tippe auf die Stelle für die neue Nadel', 12*dpr, vp.H - 90*dpr); }
+  // automatischer Abgleich
+  if (performance.now() - (S.lastTry || 0) > (S.fixCount ? VPS_INTERVAL : 400)) { S.lastTry = performance.now(); if (S.apply || S.fixCount === 0 || S.sensor) vps(); }
+}
+function drawRing(R, vp) {
+  hx.lineWidth = 1.5*dpr; hx.strokeStyle = 'rgba(0,255,255,.9)'; hx.fillStyle = 'rgba(0,255,255,.95)'; hx.font = `${11*dpr}px system-ui`; hx.textAlign = 'center';
+  hx.beginPath(); let pen = false;
+  for (let lon = -180; lon <= 180; lon += 1) { const p = worldToScreen(R, dirFromLonLat(lon, 0), vp);
+    if (!p || p[0] < -vp.W || p[0] > 2*vp.W) { pen = false; continue; } if (!pen) { hx.moveTo(p[0], p[1]); pen = true; } else hx.lineTo(p[0], p[1]); }
+  hx.stroke();
+  for (let lon = -180; lon < 180; lon += 5) { const p = worldToScreen(R, dirFromLonLat(lon, 0), vp); if (!p || p[0] < 0 || p[0] > vp.W) continue;
+    const big = lon % 15 === 0; const L = (big ? 14 : 7) * dpr; hx.beginPath(); hx.moveTo(p[0], p[1] - L); hx.lineTo(p[0], p[1] + L); hx.stroke();
+    if (big) hx.fillText(lon + '°', p[0], p[1] - L - 3*dpr); }
+  hx.textAlign = 'left';
+}
+function drawPins(R, vp) {
+  hx.font = `bold ${13*dpr}px system-ui`;
+  for (const pin of S.pins) {
+    const p = worldToScreen(R, dirFromLonLat(pin.lon, pin.lat), vp); if (!p || p[0] < -50 || p[0] > vp.W + 50) continue;
+    const a = worldToScreen(R, dirFromLonLat(pin.lon, pin.lat + 4), vp), b = worldToScreen(R, dirFromLonLat(pin.lon, pin.lat - 4), vp);
+    hx.strokeStyle = '#ffe600'; hx.lineWidth = 1.5*dpr;
+    if (a && b) { hx.beginPath(); hx.moveTo(a[0], a[1]); hx.lineTo(b[0], b[1]); hx.stroke(); }
+    hx.beginPath(); hx.arc(p[0], p[1], 9*dpr, 0, Math.PI*2); hx.stroke();
+    hx.beginPath(); hx.moveTo(p[0]-14*dpr, p[1]); hx.lineTo(p[0]+14*dpr, p[1]); hx.stroke();
+    hx.fillStyle = 'rgba(0,0,0,.6)'; const tw = hx.measureText(pin.name).width; hx.fillRect(p[0] + 12*dpr, p[1] - 22*dpr, tw + 8*dpr, 18*dpr);
+    hx.fillStyle = '#ffe600'; hx.fillText(pin.name, p[0] + 16*dpr, p[1] - 8*dpr);
+  }
+}
+function drawHud(R) {
+  const L = S.last, ago = S.lastFix ? ((performance.now() - S.lastFix) / 1000).toFixed(1) + ' s' : '–';
+  const f1 = v => isFinite(v) ? v.toFixed(2) + '°' : '–';
+  const lines = [
+    R ? `Ausrichtung gefunden · Abgleich vor ${ago}` : 'Suche Ausrichtung … langsam umsehen',
+    `Merkmale: ${L.inliers ?? 0} passend von ${L.pairs ?? 0} · ${L.ms ? L.ms.toFixed(0) + ' ms' : ''}`,
+    `Fehler vor Korrektur: ${f1(L.errBefore)} · Restfehler: ${f1(L.residual)}`,
+    `Bildwinkel: ${S.focalNorm ? hfov().toFixed(1) + '° · Verz. ' + S.k1.toFixed(2) : 'wird bestimmt'} · Sensor: ${S.sensor ? 'ja' : 'nein'} · Korrektur: ${S.apply ? 'an' : 'aus'}`,
+    S.sensor ? `Zeitabgleich Bild↔Sensor: ${S.lag} ms${S.capT ? ' (Bildzeit vom Browser)' : ''}${isFinite(S.lagCost) ? ` · Rest ${S.lagCost.toFixed(2)}°` : ''} · Drehung ${isFinite(L.rate) ? L.rate.toFixed(0) + '°/s' : '–'}` : '',
+  ].filter(Boolean);
+  if (R) { const [y, p, r] = M.ypr(R); lines.push(`Richtung ${y.toFixed(1)}° · Neigung ${p.toFixed(1)}° · Kippen ${r.toFixed(1)}°`); }
+  const good = S.log.filter(r => isFinite(r.errBefore) && !r.warmup).slice(-20);
+  const st = good.filter(r => r.rate < 5).map(r => r.errBefore).sort((a, b) => a - b), mv = good.filter(r => !(r.rate < 5)).map(r => r.errBefore).sort((a, b) => a - b);
+  const md = a => a.length ? a[a.length >> 1].toFixed(2) + '°' : '–';
+  if (good.length) lines.push(`Letzte ${good.length}: ruhig ${md(st)} (${st.length}) · bewegt ${md(mv)} (${mv.length})`);
+  let fs = 12.5*dpr; hx.font = `${fs}px system-ui`; let w = Math.max(...lines.map(l => hx.measureText(l).width)) + 16*dpr;
+  if (w > hud.width - 16*dpr) { fs *= (hud.width - 16*dpr) / w; hx.font = `${fs}px system-ui`; w = hud.width - 16*dpr; }
+  const lh = fs * 1.36;
+  hx.fillStyle = 'rgba(0,0,0,.55)'; hx.fillRect(8*dpr, 8*dpr + (window.visualViewport ? 0 : 0), w, lines.length*lh + 10*dpr);
+  hx.fillStyle = '#fff'; lines.forEach((l, i) => hx.fillText(l, 16*dpr, 8*dpr + fs*1.36 + i*lh));
+}
+
+// ------------------------------------------------------------------ Bedienung
+function toggleBtn(id, key, labels) { const b = $(id); b.onclick = () => { S[key] = !S[key]; b.className = S[key] ? 'on' : 'off'; if (labels) b.textContent = labels[S[key] ? 0 : 1]; }; }
+toggleBtn('bPins', 'showPins'); toggleBtn('bRing', 'showRing'); toggleBtn('bHud', 'showHud');
+toggleBtn('bCorr', 'apply', ['Korrektur an', 'Korrektur aus']);
+$('bOverlay').onclick = () => { const order = ['edges', 'pano', 'blink', 'off'], names = { edges: 'Kanten', pano: 'Panorama', blink: 'Blinken', off: 'Überlagerung aus' };
+  S.overlay = order[(order.indexOf(S.overlay) + 1) % order.length]; $('bOverlay').textContent = names[S.overlay]; $('bOverlay').className = S.overlay === 'off' ? 'off' : 'on'; };
+$('opacity').oninput = e => S.opacity = +e.target.value;
+$('bNow').onclick = () => { S.busy = false; vps({ force: true, notify: true }); };
+$('bCal').onclick = () => { S.busy = false; vps({ recal: true, force: true, notify: true }); };
+$('bPin').onclick = () => { S.pinMode = true; };
+$('bHide').onclick = () => { $('bar').style.display = 'none'; $('menuBtn').style.display = 'block'; };
+$('menuBtn').onclick = () => { $('bar').style.display = 'flex'; $('menuBtn').style.display = 'none'; };
+$('tap').addEventListener('click', e => {
+  if (!S.pinMode) return; S.pinMode = false; const R = currentPose(); if (!R) { msg('Erst Ausrichtung abwarten'); return; }
+  const d = screenToWorld(R, e.clientX * dpr, e.clientY * dpr, viewParams());
+  const lon = Math.atan2(d[0], d[2]) / DEG, lat = Math.asin(-d[1]) / DEG;
+  const name = prompt('Name der Nadel:', 'Punkt ' + (S.pins.length + 1)); if (!name) return;
+  S.pins.push({ name, lon: +lon.toFixed(2), lat: +lat.toFixed(2) }); localStorage.setItem('vps_pins_naunyn38_v2', JSON.stringify(S.pins));
+});
+function download(name, text, type) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
+$('bCsv').onclick = () => {
+  const cols = ['time','ok','pairs','inliers','residual','errBefore','rate','lag','yaw','pitch','roll','focalNorm','k1','sensor','capT','applied','warmup','ms'];
+  const rows = [cols.join(';')].concat(S.log.map(r => cols.map(c => { const v = r[c]; return typeof v === 'number' ? (isFinite(v) ? v.toFixed(3).replace('.', ',') : '') : (v ?? ''); }).join(';')));
+  download(`vps-protokoll-${new Date().toISOString().slice(0,19).replace(/:/g,'-')}.csv`, rows.join('\n'), 'text/csv');
+};
+$('bPinsOut').onclick = () => download('nadeln-naunyn38.json', JSON.stringify(S.pins, null, 1), 'application/json');
+
+$('pick').onchange = async e => {
+  const f = e.target.files[0]; if (!f) return;
+  $('pickLbl').style.display = 'none'; $('useStored').style.display = 'none';
+  try { const data = await buildFromVideo(f); await activateRef(data); }
+  catch (err) { $('refState').textContent = 'Fehler: ' + err.message; $('pickLbl').style.display = 'inline-block'; }
+};
+$('useStored').onclick = async () => { const d = await IDB.get(REF_KEY); if (d) await activateRef(d); $('useStored').style.display = 'none'; };
+$('go').onclick = async () => {
+  try { await startSensor(); await startCam(); }
+  catch (err) { alert('Kamera konnte nicht gestartet werden: ' + err.message); return; }
+  $('start').style.display = 'none'; $('bar').style.display = 'flex';
+};
+
+(async () => {
+  try { await loadCv(); await startWorker(); } catch (e) { $('refState').textContent = e.message + '. Internetverbindung prüfen und neu laden.'; return; }
+  let remote = null;
+  try { remote = await loadRemote(); } catch (e) { $('refState').textContent = 'Server-Referenz: ' + e.message; }
+  if (remote) { await activateRef(remote); $('refState').textContent = `Referenz vom Server bereit: ${remote.n} Merkmale, Panorama ${remote.PW}×${remote.PH}.`; $('pickLbl').firstChild.textContent = 'Stattdessen Drehvideo wählen'; $('pickLbl').style.display = 'inline-block'; requestAnimationFrame(frame); return; }
+  const stored = await IDB.get(REF_KEY).catch(() => null);
+  $('pickLbl').style.display = 'inline-block';
+  if (stored) { $('useStored').style.display = 'inline-block'; $('refState').textContent = 'Eine Referenz ist auf diesem Gerät gespeichert.'; await activateRef(stored); $('useStored').style.display = 'none'; }
+  else $('refState').textContent = 'Noch keine Referenz auf diesem Gerät.';
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>

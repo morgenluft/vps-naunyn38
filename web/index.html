@@ -1,0 +1,631 @@
+<!DOCTYPE html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
+<title>VPS-Test 3.3 Naunynstraße 38</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;color:#fff;font:14px/1.35 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden;touch-action:none}
+  #gl,#hud{position:fixed;inset:0;width:100%;height:100%}
+  #hud{pointer-events:none}
+  #tap{position:fixed;inset:0}
+  .panel{position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);width:min(92vw,440px);background:rgba(20,20,24,.94);border-radius:14px;padding:18px 18px 14px;box-shadow:0 8px 40px rgba(0,0,0,.5);max-height:90vh;overflow:auto}
+  .panel h1{font-size:18px;margin:0 0 6px}
+  .panel p{margin:6px 0;color:#ccc}
+  .step{border-top:1px solid #333;margin-top:12px;padding-top:12px}
+  button{font:inherit;background:#ff2bd6;color:#fff;border:0;border-radius:9px;padding:9px 13px;margin:4px 4px 4px 0;cursor:pointer}
+  button.sec{background:#3a3a44}
+  button:disabled{opacity:.4}
+  .bar{position:fixed;left:0;right:0;bottom:0;padding:8px 8px calc(8px + env(safe-area-inset-bottom));background:linear-gradient(transparent,rgba(0,0,0,.75) 30%);display:flex;flex-wrap:wrap;gap:4px;align-items:center}
+  .bar button{padding:7px 10px;margin:0;font-size:13px}
+  .bar button.on{background:#ff2bd6}
+  .bar button.off{background:#3a3a44}
+  .bar label{font-size:12px;display:flex;align-items:center;gap:6px;background:#3a3a44;border-radius:9px;padding:4px 8px}
+  .bar input[type=range]{width:100px}
+  #menuBtn{position:fixed;right:10px;bottom:calc(10px + env(safe-area-inset-bottom));z-index:3;background:#3a3a44;display:none}
+  #msg{position:fixed;left:50%;top:14px;transform:translateX(-50%);background:rgba(0,0,0,.75);padding:6px 12px;border-radius:8px;display:none;max-width:90vw;text-align:center;z-index:4}
+  progress{width:100%}
+  .small{font-size:12px;color:#999}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<canvas id="hud"></canvas>
+<div id="tap"></div>
+<div id="msg"></div>
+
+<div class="panel" id="start">
+  <h1>VPS-Test 3.3 · Naunynstraße 38</h1>
+  <p>Bestimmt Blickrichtung <b>und Position</b> aus dem Kamerabild, gegen die 3D-Karte des Platzes. Überlagerung: Kartenpunkte, Kanten, Messpunkte, Gradring, Lageplan.</p>
+  <div class="step">
+    <b>1. Karte</b>
+    <p id="refState">Lade Bildverarbeitung …</p>
+    <progress id="prog" max="1" value="0" style="display:none"></progress>
+    <p class="small">Die Karte wird vom Server geladen (ca. 6 MB) und danach im Browser gespeichert.</p>
+  </div>
+  <div class="step">
+    <b>2. Start</b>
+    <p>Handy hochkant halten. Die Markierung ist nicht mehr nötig, die Ortung funktioniert auf dem ganzen Platz, soweit die Karte reicht.</p>
+    <button id="go" disabled>Kamera und Sensor starten</button>
+    <button id="goPrev" class="sec" style="display:none">Letztes Protokoll laden</button>
+  </div>
+</div>
+
+<button id="menuBtn">☰</button>
+<div class="bar" id="bar" style="display:none">
+  <button id="bOverlay" class="on">Kartenpunkte</button>
+  <label>Deckkraft <input type="range" id="opacity" min="0" max="1" step="0.05" value="0.85"></label>
+  <button id="bPins" class="on">Nadeln</button>
+  <button id="bRing" class="on">Gradring</button>
+  <button id="bMap" class="on">Lageplan</button>
+  <button id="bHud" class="on">Werte</button>
+  <button id="bCorr" class="on">Korrektur an</button>
+  <button id="bNow" class="sec">Jetzt abgleichen</button>
+  <button id="bCal" class="sec">Bildwinkel neu</button>
+  <button id="bCsv" class="sec">Protokoll (CSV)</button>
+  <button id="bPrev" class="sec" style="display:none">Letztes Protokoll</button>
+  <button id="bHide" class="sec">▾</button>
+</div>
+
+<script>
+{
+// ------------------------------------------------------------------ Einstellungen
+const Q = new URLSearchParams(location.search);
+const CV_URLS = (Q.get('cv') ? [Q.get('cv')] : []).concat(['https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js', 'https://docs.opencv.org/4.10.0/opencv.js']);
+let CV_URL = CV_URLS[0];
+const DATA_URL = Q.get('data') || '/vps-daten/';
+const VPS_INTERVAL = 1200;
+const DEG = Math.PI / 180;
+const IDB_KEY = 'naunyn38-karte-v3';
+
+// ------------------------------------------------------------------ Mathe (3x3 zeilenweise)
+const M = {
+  mul(a, b) { const r = new Array(9); for (let i = 0; i < 3; i++) for (let j = 0; j < 3; j++) r[i*3+j] = a[i*3]*b[j] + a[i*3+1]*b[3+j] + a[i*3+2]*b[6+j]; return r; },
+  T(a) { return [a[0],a[3],a[6],a[1],a[4],a[7],a[2],a[5],a[8]]; },
+  v(a, x) { return [a[0]*x[0]+a[1]*x[1]+a[2]*x[2], a[3]*x[0]+a[4]*x[1]+a[5]*x[2], a[6]*x[0]+a[7]*x[1]+a[8]*x[2]]; },
+  I: [1,0,0,0,1,0,0,0,1],
+  angle(a, b) { const r = M.mul(a, M.T(b)); const c = Math.max(-1, Math.min(1, (r[0]+r[4]+r[8]-1)/2)); return Math.acos(c) / DEG; },
+  toQ(m) { const t = m[0]+m[4]+m[8]; let w,x,y,z;
+    if (t > 0) { const s = Math.sqrt(t+1)*2; w = s/4; x = (m[7]-m[5])/s; y = (m[2]-m[6])/s; z = (m[3]-m[1])/s; }
+    else if (m[0] > m[4] && m[0] > m[8]) { const s = Math.sqrt(1+m[0]-m[4]-m[8])*2; w = (m[7]-m[5])/s; x = s/4; y = (m[1]+m[3])/s; z = (m[2]+m[6])/s; }
+    else if (m[4] > m[8]) { const s = Math.sqrt(1+m[4]-m[0]-m[8])*2; w = (m[2]-m[6])/s; x = (m[1]+m[3])/s; y = s/4; z = (m[5]+m[7])/s; }
+    else { const s = Math.sqrt(1+m[8]-m[0]-m[4])*2; w = (m[3]-m[1])/s; x = (m[2]+m[6])/s; y = (m[5]+m[7])/s; z = s/4; }
+    return [w,x,y,z]; },
+  fromQ([w,x,y,z]) { return [1-2*(y*y+z*z), 2*(x*y-z*w), 2*(x*z+y*w), 2*(x*y+z*w), 1-2*(x*x+z*z), 2*(y*z-x*w), 2*(x*z-y*w), 2*(y*z+x*w), 1-2*(x*x+y*y)]; },
+  slerp(a, b, t) { let qa = M.toQ(a), qb = M.toQ(b); let d = qa[0]*qb[0]+qa[1]*qb[1]+qa[2]*qb[2]+qa[3]*qb[3];
+    if (d < 0) { qb = qb.map(v => -v); d = -d; }
+    let q; if (d > 0.9995) q = qa.map((v,i) => v + t*(qb[i]-v));
+    else { const th = Math.acos(d), s = Math.sin(th); q = qa.map((v,i) => (Math.sin((1-t)*th)*v + Math.sin(t*th)*qb[i]) / s); }
+    const n = Math.hypot(...q); return M.fromQ(q.map(v => v/n)); },
+  // Blickrichtung im lokalen Rahmen (y oben): Richtung (Grad, wie im Lageplan), Neigung
+  yp(R) { const f = M.v(R, [0,0,1]); return [Math.atan2(f[0], f[2]) / DEG, Math.asin(Math.max(-1, Math.min(1, f[1]))) / DEG]; }
+};
+const sub = (a, b) => [a[0]-b[0], a[1]-b[1], a[2]-b[2]];
+const len = a => Math.hypot(a[0], a[1], a[2]);
+
+// ------------------------------------------------------------------ Zustand
+const S = {
+  map: null,                 // {desc, xyz, pts, meta, pano, edges}
+  camOn: false, vw: 0, vh: 0,
+  focalNorm: null, focalKey: '',
+  sensor: false, Rdev: null, lastSensorT: 0, hist: [],
+  lag: 60, lagCost: NaN, lagN: 0, frameT: null, capT: false,
+  C: null,                   // Sensorwelt -> lokale Welt
+  Rfix: null, pos: null,     // letzte Ortung: Drehung Kamera->lokal, Position (m)
+  lastFix: 0, fixCount: 0, sinceReset: 0, fixes: [], needSnap: true,
+  apply: true, overlay: 'points', opacity: 0.85, showPins: true, showRing: true, showMap: true, showHud: true,
+  last: {}, log: [], busy: false, nfeat: 1000,
+};
+if (Q.get('debug')) window.__S = S;
+const $ = id => document.getElementById(id);
+function msg(t, ms = 2500) { const m = $('msg'); m.textContent = t; m.style.display = 'block'; clearTimeout(msg.t); if (ms) msg.t = setTimeout(() => m.style.display = 'none', ms); }
+
+// ------------------------------------------------------------------ OpenCV
+async function loadCv() { let last; for (const u of CV_URLS) { try { CV_URL = u; return await loadCvFrom(u); } catch (e) { last = e; } } throw last; }
+function loadCvFrom(url) {
+  return new Promise((res, rej) => {
+    const s = document.createElement('script'); s.src = url; s.async = true;
+    s.onload = async () => { try { let c = window.cv;
+      if (c && !c.Mat && typeof c.then === 'function') c = await new Promise(r => c.then(m => { delete m.then; r(m); }));
+      if (!c.Mat) await new Promise(r => c.onRuntimeInitialized = r); window.cv = c; res(c); } catch (e) { rej(e); } };
+    s.onerror = () => rej(new Error('OpenCV konnte nicht geladen werden')); document.head.appendChild(s);
+  });
+}
+
+// ------------------------------------------------------------------ Hintergrund-Thread: Merkmale, Vergleich mit der Karte, Position (PnP)
+const WORKER_SRC = `
+let cv, bf, D = null, X = null, N = 0; const orbs = {};
+function getOrb(n) { return orbs[n] || (orbs[n] = new cv.ORB(n)); }
+function subset(prior) {
+  if (!prior) return null;
+  const idx = []; const c = prior.c, f = prior.fw, cosT = Math.cos(prior.half);
+  for (let i = 0; i < N; i++) { const dx = X[i*3]-c[0], dy = X[i*3+1]-c[1], dz = X[i*3+2]-c[2]; const d = Math.hypot(dx, dy, dz);
+    if (d < 0.5 || d > 80) continue; if ((dx*f[0]+dy*f[1]+dz*f[2]) / d > cosT) idx.push(i); }
+  return idx.length > 300 ? idx : null;
+}
+function pnp(obj, img, n, fpx, w, h, iters, thr) {
+  const O = cv.matFromArray(n, 3, cv.CV_64F, obj), I = cv.matFromArray(n, 2, cv.CV_64F, img);
+  const K = cv.matFromArray(3, 3, cv.CV_64F, [fpx,0,w/2, 0,fpx,h/2, 0,0,1]), dist = cv.Mat.zeros(4, 1, cv.CV_64F);
+  const rv = new cv.Mat(), tv = new cv.Mat(), inl = new cv.Mat();
+  let ok = false; try { ok = cv.solvePnPRansac(O, I, K, dist, rv, tv, false, iters, thr, 0.99, inl, cv.SOLVEPNP_EPNP); } catch (e) { ok = false; }
+  const res = { ok: ok && inl.rows >= 6, n: inl.rows, rv: Array.from(rv.data64F || []), tv: Array.from(tv.data64F || []), inl: Array.from(inl.data32S || []) };
+  [O, I, K, dist, rv, tv, inl].forEach(m => m.delete()); return res;
+}
+self.onmessage = async (e) => {
+  const m = e.data;
+  try {
+    if (m.type === 'init') {
+      importScripts(m.cvUrl); let c = self.cv;
+      if (c && !c.Mat && typeof c.then === 'function') c = await new Promise(r => c.then(x => { delete x.then; r(x); }));
+      if (!c.Mat) await new Promise(r => c.onRuntimeInitialized = r);
+      cv = c; getOrb(1000); bf = new cv.BFMatcher(cv.NORM_HAMMING, false); postMessage({ type: 'ready' });
+    } else if (m.type === 'map') {
+      N = m.n; X = m.xyz; if (D) D.delete(); D = new cv.Mat(N, 32, cv.CV_8U); D.data.set(m.desc); postMessage({ type: 'mapok' });
+    } else if (m.type === 'q') {
+      const t0 = performance.now();
+      const im = cv.matFromImageData(m.img); const g = new cv.Mat(); cv.cvtColor(im, g, cv.COLOR_RGBA2GRAY);
+      const kp = new cv.KeyPointVector(), de = new cv.Mat(), none = new cv.Mat();
+      getOrb(m.nfeat || 1000).detectAndCompute(g, none, kp, de);
+      let idx = subset(m.prior), Dm = D, own = false;
+      if (idx) { Dm = new cv.Mat(idx.length, 32, cv.CV_8U); for (let k = 0; k < idx.length; k++) Dm.data.set(D.data.subarray(idx[k]*32, idx[k]*32+32), k*32); own = true; }
+      const obj = [], img = []; let pairs = 0;
+      if (de.rows > 0) {
+        const mm = new cv.DMatchVectorVector(); bf.knnMatch(de, Dm, mm, 2);
+        for (let i = 0; i < mm.size(); i++) { const mv = mm.get(i);
+          if (mv.size() >= 2) { const a = mv.get(0), b = mv.get(1);
+            if (a.distance < 0.8 * b.distance) { const j = idx ? idx[a.trainIdx] : a.trainIdx; const p = kp.get(a.queryIdx).pt;
+              obj.push(X[j*3], X[j*3+1], X[j*3+2]); img.push(p.x, p.y); pairs++; } }
+          mv.delete(); }
+        mm.delete();
+      }
+      if (own) Dm.delete();
+      im.delete(); g.delete(); kp.delete(); de.delete(); none.delete();
+      const W = m.img.width, H = m.img.height;
+      let fn = m.fn, cal = null;
+      if (pairs >= 15 && (m.calib || !fn)) {
+        let best = { n: -1, fn: 1.3 };
+        for (let f = 0.9; f <= 2.2; f *= 1.04) { const r = pnp(obj, img, pairs, f*W, W, H, 150, 4.0); if (r.ok && r.n > best.n) best = { n: r.n, fn: f }; }
+        let fine = { n: -1, fn: best.fn };
+        for (let s = 0.95; s <= 1.051; s += 0.01) { const r = pnp(obj, img, pairs, best.fn*s*W, W, H, 300, 3.0); if (r.ok && r.n > fine.n) fine = { n: r.n, fn: best.fn*s }; }
+        if (fine.n >= 25) { fn = fine.fn; cal = fn; }
+      }
+      let out = { type: 'res', id: m.id, pairs, ok: false, ms: 0, fn, cal };
+      if (pairs >= 15 && fn) {
+        const r = pnp(obj, img, pairs, fn*W, W, H, 400, 4.0);
+        if (r.ok) {
+          // Verfeinern auf den passenden Punkten
+          const O = [], I = []; for (const k of r.inl) { O.push(obj[k*3], obj[k*3+1], obj[k*3+2]); I.push(img[k*2], img[k*2+1]); }
+          const Om = cv.matFromArray(r.n, 3, cv.CV_64F, O), Im = cv.matFromArray(r.n, 2, cv.CV_64F, I);
+          const K = cv.matFromArray(3, 3, cv.CV_64F, [fn*W,0,W/2, 0,fn*W,H/2, 0,0,1]), dist = cv.Mat.zeros(4, 1, cv.CV_64F);
+          const rv = cv.matFromArray(3, 1, cv.CV_64F, r.rv), tv = cv.matFromArray(3, 1, cv.CV_64F, r.tv);
+          try { cv.solvePnP(Om, Im, K, dist, rv, tv, true, cv.SOLVEPNP_ITERATIVE); } catch (e) {}
+          const Rm = new cv.Mat(); cv.Rodrigues(rv, Rm); const R = Array.from(Rm.data64F), t = Array.from(tv.data64F);
+          // Rückprojektionsfehler
+          const errs = [];
+          for (let k = 0; k < r.n; k++) { const x = O[k*3], y = O[k*3+1], z = O[k*3+2];
+            const xc = R[0]*x+R[1]*y+R[2]*z+t[0], yc = R[3]*x+R[4]*y+R[5]*z+t[1], zc = R[6]*x+R[7]*y+R[8]*z+t[2];
+            if (zc > 0) errs.push(Math.hypot(fn*W*xc/zc + W/2 - I[k*2], fn*W*yc/zc + H/2 - I[k*2+1])); }
+          errs.sort((a, b) => a - b);
+          out = { ...out, ok: true, R, t, inliers: r.n, reproj: errs.length ? errs[errs.length >> 1] : 99 };
+          // Bildwinkel-Schätzung: Brennweite mit dem kleinsten (begrenzten) Rückprojektionsfehler auf den passenden Punkten
+          if (m.festim && r.n >= 40) {
+            let best = { e: 1e9, f: fn };
+            for (let sc = 0.88; sc <= 1.121; sc += 0.01) {
+              const f = fn * sc, Kf = cv.matFromArray(3, 3, cv.CV_64F, [f*W,0,W/2, 0,f*W,H/2, 0,0,1]);
+              const rv2 = cv.matFromArray(3, 1, cv.CV_64F, Array.from(rv.data64F)), tv2 = cv.matFromArray(3, 1, cv.CV_64F, t);
+              try { cv.solvePnP(Om, Im, Kf, dist, rv2, tv2, true, cv.SOLVEPNP_ITERATIVE); } catch (e) {}
+              const Rf = new cv.Mat(); cv.Rodrigues(rv2, Rf); const A = Rf.data64F, b = tv2.data64F; let e2 = 0;
+              for (let k = 0; k < r.n; k++) { const x = O[k*3], y = O[k*3+1], z = O[k*3+2];
+                const xc = A[0]*x+A[1]*y+A[2]*z+b[0], yc = A[3]*x+A[4]*y+A[5]*z+b[1], zc = A[6]*x+A[7]*y+A[8]*z+b[2];
+                const d = zc > 0 ? Math.min(4, Math.hypot(f*W*xc/zc + W/2 - I[k*2], f*W*yc/zc + H/2 - I[k*2+1])) : 4; e2 += d*d; }
+              if (e2 < best.e) best = { e: e2, f };
+              [Kf, rv2, tv2, Rf].forEach(mm => mm.delete());
+            }
+            out.fest = best.f;
+          }
+          [Om, Im, K, dist, rv, tv, Rm].forEach(mm => mm.delete());
+        } else out.inliers = r.n;
+      }
+      out.ms = performance.now() - t0; out.subset = idx ? idx.length : N;
+      postMessage(out);
+    }
+  } catch (err) { postMessage({ type: 'err', id: m.id, msg: String(err && err.message || err) }); }
+};`;
+let worker = null; const wWait = {};
+function startWorker() {
+  return new Promise((res, rej) => {
+    worker = new Worker(URL.createObjectURL(new Blob([WORKER_SRC], { type: 'text/javascript' })));
+    worker.onmessage = e => { const m = e.data;
+      if (m.type === 'ready') res();
+      else if (m.type === 'mapok') S.workerMap = true;
+      else if (m.type === 'res' || m.type === 'err') { const cb = wWait[m.id]; delete wWait[m.id]; cb && cb(m); } };
+    worker.onerror = e => rej(new Error('Hintergrund-Thread: ' + e.message));
+    worker.postMessage({ type: 'init', cvUrl: new URL(CV_URL, location.href).href });
+  });
+}
+
+// ------------------------------------------------------------------ Karte laden (vom Server, im Browser zwischengespeichert)
+const IDB = {
+  open() { return new Promise((res, rej) => { const r = indexedDB.open('vps-test', 1); r.onupgradeneeded = () => r.result.createObjectStore('kv'); r.onsuccess = () => res(r.result); r.onerror = () => rej(r.error); }); },
+  async get(k) { const db = await IDB.open(); return new Promise(res => { const r = db.transaction('kv').objectStore('kv').get(k); r.onsuccess = () => res(r.result); r.onerror = () => res(undefined); }); },
+  async set(k, v) { const db = await IDB.open(); return new Promise(res => { const tx = db.transaction('kv', 'readwrite'); tx.objectStore('kv').put(v, k); tx.oncomplete = () => res(true); tx.onerror = () => res(false); }); }
+};
+async function loadMap() {
+  const meta = await fetch(DATA_URL + 'map_meta.json', { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('map_meta.json fehlt (' + r.status + ')'); return r.json(); });
+  let st = null; try { st = await IDB.get(IDB_KEY); } catch (e) {}
+  if (st && st.meta && st.meta.created === meta.created) return st;
+  $('refState').textContent = 'Lade Karte vom Server …'; $('prog').style.display = 'block';
+  const files = ['map_desc.bin', 'map_xyz.bin', 'map_pts.bin', 'pano.jpg', 'edges.png']; let done = 0;
+  const get = async f => { const r = await fetch(DATA_URL + f + '?v=' + encodeURIComponent(meta.created)); if (!r.ok) throw new Error(f + ' fehlt (' + r.status + ')');
+    const b = await r.blob(); $('prog').value = ++done / files.length; return b; };
+  const [d, x, p, pano, edges] = await Promise.all(files.map(get));
+  const data = { meta, desc: new Uint8Array(await d.arrayBuffer()), xyz: new Float32Array(await x.arrayBuffer()), pts: await p.arrayBuffer(), pano, edges };
+  if (data.desc.length !== meta.n * 32 || data.xyz.length !== meta.n * 3) throw new Error('Kartendateien passen nicht zusammen');
+  try { await IDB.set(IDB_KEY, data); } catch (e) {}
+  return data;
+}
+
+// ------------------------------------------------------------------ WebGL
+const glc = $('gl');
+const gl = glc.getContext('webgl2', { antialias: false });
+function sh(type, src) { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+function prog(vs, fs) { const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); return p; }
+const quad = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1,-1, 1,-1, -1,1, 1,1]), gl.STATIC_DRAW);
+// Kamerabild, darüber Panorama oder Kanten (nur am Standpunkt gültig)
+const pView = prog(`#version 300 es
+in vec2 p; void main(){ gl_Position = vec4(p,0.,1.); }`, `#version 300 es
+precision highp float;
+uniform sampler2D cam; uniform sampler2D ovl; uniform mat3 Rp; uniform vec2 view; uniform vec2 vsize; uniform float scale; uniform float f;
+uniform int mode; uniform float opac; uniform int hasPose; out vec4 o;
+void main(){
+  vec2 sp = vec2(gl_FragCoord.x, view.y - gl_FragCoord.y);
+  vec2 px = (sp - view*0.5)/scale + vsize*0.5;
+  vec3 c = texture(cam, px/vsize).rgb;
+  if (mode > 0 && hasPose == 1) {
+    vec3 d = normalize(Rp * vec3((px - vsize*0.5)/f, 1.0));
+    float lon = atan(d.x, d.z), lat = asin(clamp(-d.y,-1.,1.));
+    vec4 ov = texture(ovl, vec2((lon + 3.1415927)/6.2831853, (1.5707963 - lat)/3.1415927));
+    if (mode == 1) c = mix(c, vec3(1.0,0.17,0.84), ov.a*opac); else c = mix(c, ov.rgb, ov.a*opac);
+  }
+  o = vec4(c, 1.0);
+}`);
+// Kartenpunkte aus der aktuellen Position projiziert
+const pPts = prog(`#version 300 es
+in vec3 pos; in vec3 col; uniform mat3 Rl2c; uniform vec3 cpos; uniform vec2 view; uniform vec2 vsize; uniform float scale; uniform float f; uniform float dpr;
+out vec3 vc; out float vd;
+void main(){
+  vec3 x = Rl2c * (pos - cpos); vd = length(pos - cpos);
+  if (x.z < 3.0 || pos.y < 0.4) { gl_Position = vec4(2.,2.,2.,1.); gl_PointSize = 0.; return; }
+  vec2 px = f * x.xy / x.z + vsize*0.5; vec2 sp = (px - vsize*0.5)*scale + view*0.5;
+  gl_Position = vec4(sp.x/view.x*2.0-1.0, 1.0-sp.y/view.y*2.0, 0.0, 1.0);
+  gl_PointSize = clamp(30.0*dpr/x.z, 2.0*dpr, 4.5*dpr); vc = col;
+}`, `#version 300 es
+precision mediump float; in vec3 vc; in float vd; uniform float opac; out vec4 o;
+void main(){ vec2 d = gl_PointCoord - 0.5; if (dot(d,d) > 0.25) discard;
+  vec3 near = vec3(1.0,0.17,0.84), far = vec3(0.1,0.9,1.0); o = vec4(mix(near, far, clamp(vd/30.0,0.,1.)), opac); }`);
+let ptsVao = null, ptsN = 0;
+function setupPoints(buf) {
+  ptsN = buf.byteLength / 10; const dv = new DataView(buf); const P = new Float32Array(ptsN * 3), C = new Uint8Array(ptsN * 3);
+  for (let i = 0; i < ptsN; i++) { const o = i * 10; P[i*3] = dv.getInt16(o, true) / 100; P[i*3+1] = dv.getInt16(o + 2, true) / 100; P[i*3+2] = dv.getInt16(o + 4, true) / 100;
+    C[i*3] = dv.getUint8(o + 6); C[i*3+1] = dv.getUint8(o + 7); C[i*3+2] = dv.getUint8(o + 8); }
+  S.mapPts = P;
+  ptsVao = gl.createVertexArray(); gl.bindVertexArray(ptsVao);
+  const b1 = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b1); gl.bufferData(gl.ARRAY_BUFFER, P, gl.STATIC_DRAW);
+  const l1 = gl.getAttribLocation(pPts, 'pos'); gl.enableVertexAttribArray(l1); gl.vertexAttribPointer(l1, 3, gl.FLOAT, false, 0, 0);
+  const b2 = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, b2); gl.bufferData(gl.ARRAY_BUFFER, C, gl.STATIC_DRAW);
+  const l2 = gl.getAttribLocation(pPts, 'col'); if (l2 >= 0) { gl.enableVertexAttribArray(l2); gl.vertexAttribPointer(l2, 3, gl.UNSIGNED_BYTE, true, 0, 0); }
+  gl.bindVertexArray(null);
+  // Grundriss für den Lageplan: Punkte zwischen 0,2 und 2,5 m Höhe
+  const fl = []; for (let i = 0; i < ptsN; i++) { const y = P[i*3+1]; if (y > 0.2 && y < 2.5) fl.push(P[i*3], P[i*3+2]); } S.floor = new Float32Array(fl);
+}
+function newTex() { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, t);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+  gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; }
+const camTex = newTex();
+async function texFromBlob(blob) { const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }); const t = newTex();
+  gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp); bmp.close && bmp.close(); return t; }
+function setU(p, name, type, ...v) { const l = gl.getUniformLocation(p, name); if (l === null) return; gl['uniform' + type](l, ...v); }
+function mat3GL(R) { return new Float32Array([R[0],R[3],R[6],R[1],R[4],R[7],R[2],R[5],R[8]]); }
+
+async function activateMap(data) {
+  S.map = data; S.A = data.meta.A; S.marker = data.meta.marker;
+  setupPoints(data.pts);
+  S.panoTex = await texFromBlob(data.pano); S.edgeTex = await texFromBlob(data.edges);
+  S.workerMap = false; worker.postMessage({ type: 'map', n: data.meta.n, desc: data.desc, xyz: data.xyz });
+  $('refState').textContent = `Karte bereit: ${data.meta.n.toLocaleString('de-DE')} Merkmale, ${ptsN.toLocaleString('de-DE')} Kartenpunkte.`;
+  $('prog').style.display = 'none'; $('go').disabled = false;
+}
+
+// ------------------------------------------------------------------ Kamera und Sensor
+const cam = document.createElement('video'); cam.playsInline = true; cam.muted = true; cam.autoplay = true;
+async function startCam() {
+  const st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
+  cam.srcObject = st; await cam.play();
+  await new Promise(r => { const chk = () => cam.videoWidth ? r() : setTimeout(chk, 50); chk(); });
+  S.camOn = true; checkSize();
+  if (cam.requestVideoFrameCallback) {
+    const cb = (now, meta) => { const t = meta.captureTime || meta.receiveTime; if (t > 0 && Math.abs(t - performance.now()) < 5000) { S.frameT = t; if (!S.capT) { S.capT = true; S.lag = 30; } } cam.requestVideoFrameCallback(cb); };
+    cam.requestVideoFrameCallback(cb);
+  }
+}
+// Auflösung kann sich ändern (z. B. Energiesparmodus): dann Bildwinkel passend neu laden
+function checkSize() {
+  if (cam.videoWidth === S.vw && cam.videoHeight === S.vh) return;
+  S.vw = cam.videoWidth; S.vh = cam.videoHeight; S.focalKey = `vps3_focal_${S.vw}x${S.vh}`;
+  let fn = NaN; try { const st = JSON.parse(localStorage.getItem(S.focalKey)); fn = typeof st === 'number' ? st : st.fn; } catch (e) {}
+  if (Q.get('fn')) fn = +Q.get('fn');
+  S.focalNorm = isFinite(fn) && fn > 0.5 ? fn : null; S.fests = [];
+  if (S.vw > S.vh) msg('Bitte das Handy hochkant halten.', 4000);
+}
+async function startSensor() {
+  try { if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) { const r = await DeviceOrientationEvent.requestPermission(); if (r !== 'granted') msg('Bewegungssensor nicht freigegeben – nur Bildabgleich.', 4000); } } catch (e) { }
+  window.addEventListener('deviceorientation', e => {
+    if (e.alpha === null) return;
+    const a = e.alpha*DEG, b = e.beta*DEG, g = e.gamma*DEG;
+    const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cg = Math.cos(g), sg = Math.sin(g);
+    let Rd = M.mul(M.mul([ca,-sa,0, sa,ca,0, 0,0,1], [1,0,0, 0,cb,-sb, 0,sb,cb]), [cg,0,sg, 0,1,0, -sg,0,cg]);
+    const ang = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * DEG;
+    if (ang) { const c = Math.cos(-ang), s = Math.sin(-ang); Rd = M.mul(Rd, [c,-s,0, s,c,0, 0,0,1]); }
+    const D = [1,0,0, 0,-1,0, 0,0,-1];           // Kamera (x rechts, y unten, z vorn) -> Gerät
+    const R = M.mul(Rd, D);                      // Kamera -> Erde (Ost, Nord, oben)
+    let t = e.timeStamp; if (!(t > 0) || Math.abs(t - performance.now()) > 5000) t = performance.now();
+    if (S.hist.length && t - S.hist[S.hist.length-1].t > 1500) sensorReset('Sensorpause');
+    S.Rdev = R; S.sensor = true; S.lastSensorT = performance.now();
+    S.hist.push({ t, R }); while (S.hist.length && S.hist[0].t < t - 30000) S.hist.shift();
+  });
+}
+// Nach Pausen (Seite verdeckt, Benachrichtigungen, Bildschirmaufnahme gestartet) springt der Sensor oft: Ausrichtung neu setzen
+function sensorReset(why) { S.needSnap = true; S.fixes = []; S.sinceReset = 0; S.lastReset = why; }
+document.addEventListener('visibilitychange', () => { if (document.hidden) sensorReset('Seite verdeckt'); });
+function sensorAt(t) {
+  const h = S.hist; if (!h.length) return S.Rdev;
+  if (t <= h[0].t) return h[0].R; if (t >= h[h.length-1].t) return h[h.length-1].R;
+  let lo = 0, hi = h.length - 1; while (hi - lo > 1) { const m = (lo + hi) >> 1; if (h[m].t <= t) lo = m; else hi = m; }
+  const a = h[lo], b = h[hi]; return M.slerp(a.R, b.R, (t - a.t) / Math.max(1e-6, b.t - a.t));
+}
+function frameTime() { return S.capT && S.frameT ? S.frameT : performance.now(); }
+function sensorRate(t) { if (S.hist.length < 2) return NaN; return M.angle(sensorAt(t - 60), sensorAt(t + 60)) / 0.12; }
+function currentRot(t) {
+  if (S.sensor && S.C && !S.needSnap && performance.now() - S.lastSensorT < 1000) return M.mul(S.C, sensorAt((t ?? frameTime()) - S.lag));
+  return S.Rfix;
+}
+// Verzögerung Bild <-> Sensor: relative Drehung zwischen Abgleichen muss zum Sensor passen
+function estimateLag() {
+  const F = S.fixes, pairs = [];
+  for (let i = 1; i < F.length; i++) { const a = F[i-1], b = F[i]; if (b.t - a.t > 3000) continue;
+    const rv = M.mul(M.T(a.R), b.R); if (M.angle(M.I, rv) < 3) continue; pairs.push([a, b, rv]); }
+  S.lagN = pairs.length; if (pairs.length < 8) return;
+  const cost = L => { const e = pairs.map(([a, b, rv]) => M.angle(M.mul(M.T(sensorAt(a.t - L)), sensorAt(b.t - L)), rv)).sort((x, y) => x - y); return e[e.length >> 1]; };
+  let best = S.lag, bc = cost(S.lag); const cur = bc;
+  for (let L = -50; L <= 300; L += 10) { const c = cost(L); if (c < bc) { bc = c; best = L; } }
+  if (bc < cur - 0.05) S.lag = Math.round(S.lag + 0.3 * (best - S.lag));
+  S.lagCost = bc;
+}
+
+// ------------------------------------------------------------------ Abgleich
+const qc = document.createElement('canvas'); const qx = qc.getContext('2d', { willReadFrequently: true });
+let qid = 0;
+function vps(opts = {}) {
+  if (!S.camOn || !S.workerMap || S.busy || cam.readyState < 2) return;
+  checkSize();
+  S.busy = true; S.busyT = performance.now();
+  const tcap = frameTime();
+  const Rs = S.Rdev && S.hist.length ? sensorAt(tcap - S.lag) : null;
+  const Rpred = currentRot(tcap);
+  const qw = 720, qh = Math.round(S.vh * qw / S.vw); qc.width = qw; qc.height = qh; qx.drawImage(cam, 0, 0, qw, qh);
+  const img = qx.getImageData(0, 0, qw, qh);
+  // Vorwissen: nur Kartenmerkmale in Blickrichtung (schneller), wenn die letzte Ortung frisch ist
+  let prior = null;
+  if (S.pos && Rpred && performance.now() - S.lastFix < 6000 && S.focalNorm && !opts.calib) {
+    const half = Math.atan(Math.hypot(0.5, 0.5 * qh / qw) / S.focalNorm) + 10 * DEG;
+    prior = { c: S.pos, fw: M.v(Rpred, [0,0,1]), half };
+  }
+  const id = ++qid;
+  wWait[id] = m => { try { solve(m, { opts, Rs, Rpred, tcap, qw, qh, t0: S.busyT }); } finally { S.busy = false; } };
+  worker.postMessage({ type: 'q', id, img, fn: S.focalNorm, calib: !!opts.calib || !S.focalNorm, festim: S.fests.length < 25 || S.fixCount % 4 === 0, nfeat: S.nfeat, prior }, [img.data.buffer]);
+}
+function solve(m, c) {
+  const rec = { time: new Date().toISOString(), ok: false, pairs: m.pairs || 0, inliers: m.inliers || 0, reproj: m.reproj ?? NaN, errBefore: NaN, posJump: NaN,
+    rate: S.hist.length ? sensorRate(c.tcap - S.lag) : NaN, lag: S.lag, sensor: !!c.Rs, applied: S.apply, warmup: S.sinceReset < 2, subset: m.subset, ms: 0 };
+  if (m.type === 'err') { rec.error = m.msg; S.last = rec; S.log.push(rec); return; }
+  if (m.cal) { S.focalNorm = m.cal; S.fests = []; msg(`Bildwinkel grob: ${hfov().toFixed(1)}° – wird verfeinert`); }
+  if (m.ok && m.fest && m.inliers >= 40 && m.reproj <= 3) {
+    S.fests.push(m.fest); if (S.fests.length > 40) S.fests.shift();
+    if (S.fests.length >= 5) { const v = [...S.fests].sort((a, b) => a - b), med = v[v.length >> 1];
+      if (Math.abs(med / S.focalNorm - 1) > 0.004) { S.focalNorm = med; m.fnChanged = true; }
+      localStorage.setItem(S.focalKey, JSON.stringify({ fn: S.focalNorm, n: S.fests.length }));
+      if (S.fests.length === 5) msg(`Bildwinkel bestimmt: ${hfov().toFixed(1)}° breit`); }
+  }
+  if (m.ok) {
+    const Rw2c = m.R, t = m.t; const Rc2l = M.T(Rw2c); const pos = M.v(Rc2l, [-t[0], -t[1], -t[2]]);
+    const basic = m.reproj <= 3.5 && pos[1] > 0.3 && pos[1] < 3.2 && len(pos) < 70;
+    // Schwache Ortung (12–24 Punkte, z. B. Schnee, schlechtes Licht): nur übernehmen, wenn sie zum bisherigen Verlauf passt
+    let weak = false;
+    if (basic && m.inliers < 25 && m.inliers >= 12 && m.reproj <= 2.5 && S.pos && performance.now() - S.lastFix < 8000) {
+      const dp = len(sub(pos, S.pos)), dh = Math.abs(pos[1] - S.pos[1]), dr = c.Rpred ? M.angle(c.Rpred, Rc2l) : 99;
+      weak = dp < 1.5 && dh < 0.5 && dr < 6;
+    }
+    const plaus = basic && (m.inliers >= 25 || weak);
+    rec.weak = weak;
+    if (plaus) {
+      rec.ok = true; rec.px = pos[0]; rec.py = pos[1]; rec.pz = pos[2]; rec.distMarker = Math.hypot(pos[0] - S.marker[0], pos[2] - S.marker[2]);
+      if (c.Rpred && c.Rs && S.C && !S.needSnap && S.sinceReset > 0) rec.errBefore = M.angle(c.Rpred, Rc2l);
+      if (S.pos) rec.posJump = len(sub(pos, S.pos));
+      // Position: kleine Sprünge glätten, große übernehmen
+      if (!S.pos || performance.now() - S.lastFix > 6000) S.pos = pos;
+      else if (rec.posJump < 1.0) S.pos = S.pos.map((v, i) => v + (weak ? 0.2 : 0.35) * (pos[i] - v));
+      else if (S.cand && len(sub(pos, S.cand)) < 0.8) { S.pos = pos; rec.posSnap = true; }
+      else rec.posHeld = true;
+      S.cand = rec.posJump >= 1.0 ? pos : null;
+      S.Rfix = Rc2l; S.lastFix = performance.now(); S.fixCount++; S.sinceReset++;
+      if (c.Rs) {
+        const Cnew = M.mul(Rc2l, M.T(c.Rs));
+        // großer Fehler oder nach Pause: sofort neu setzen statt langsam nachführen (auch bei "Korrektur aus")
+        if (!S.C || S.needSnap || (isFinite(rec.errBefore) && rec.errBefore > 10)) { S.C = Cnew; S.needSnap = false; if (rec.errBefore > 10) { S.fixes = []; rec.snap = true; } }
+        else if (S.apply || c.opts.force) S.C = M.slerp(S.C, Cnew, weak ? 0.3 : 0.6);
+        S.fixes.push({ t: c.tcap, R: Rc2l }); if (S.fixes.length > 30) S.fixes.shift(); estimateLag();
+      }
+      const [y, p] = M.yp(Rc2l); rec.yaw = y; rec.pitch = p;
+    } else rec.reject = `unplausibel (${m.inliers} Punkte, ${(+m.reproj).toFixed(1)} px, Höhe ${pos[1].toFixed(1)} m)`;
+  }
+  rec.fest = m.fest; rec.nfeat = S.nfeat;
+  if (m.type !== 'err') { if ((m.pairs || 0) < 50) S.nfeat = 2000; else if (m.pairs > 120) S.nfeat = 1000; }
+  rec.ms = performance.now() - c.t0; rec.focalNorm = S.focalNorm; rec.lag = S.lag; S.last = rec; S.log.push(rec); saveLog();
+  if (c.opts.notify) msg(rec.ok ? `Geortet: ${rec.inliers} Punkte, ${rec.reproj.toFixed(1)} px Abweichung` : 'Keine sichere Ortung – auf Fassaden richten und nochmal');
+}
+function hfov() { return 2 * Math.atan(0.5 / S.focalNorm) / DEG; }
+
+// ------------------------------------------------------------------ Zeichnen
+const hud = $('hud'); const hx = hud.getContext('2d');
+let dpr = Math.min(window.devicePixelRatio || 1, 2);
+function resize() { dpr = Math.min(window.devicePixelRatio || 1, 2); for (const c of [glc, hud]) { c.width = innerWidth * dpr; c.height = innerHeight * dpr; } }
+addEventListener('resize', resize); resize();
+function viewParams() { const W = glc.width, H = glc.height; return { W, H, scale: Math.max(W / S.vw, H / S.vh), f: (S.focalNorm || 1.3) * S.vw }; }
+// Weltpunkt (lokal, m) -> Bildschirm
+function toScreen(R, c, X, vp) {
+  const pc = M.v(M.T(R), sub(X, c)); if (pc[2] < 0.3) return null;
+  const sx = (vp.f * pc[0] / pc[2]) * vp.scale + vp.W/2, sy = (vp.f * pc[1] / pc[2]) * vp.scale + vp.H/2;
+  if (Math.abs(sx) > 4*vp.W || Math.abs(sy) > 4*vp.H) return null; return [sx, sy];
+}
+function frame() {
+  requestAnimationFrame(frame);
+  if (!S.camOn) return;
+  const vp = viewParams(); const R = currentRot(); const c = S.pos;
+  gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, vp.W, vp.H); gl.disable(gl.BLEND);
+  gl.useProgram(pView); gl.bindVertexArray(null);
+  gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, camTex);
+  if (cam.readyState >= 2) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cam);
+  const mode = { off: 0, points: 0, edges: 1, pano: 2 }[S.overlay];
+  gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, S.overlay === 'edges' ? S.edgeTex : S.panoTex);
+  setU(pView, 'cam', '1i', 0); setU(pView, 'ovl', '1i', 1);
+  // Panorama-Ebenen leben im Rahmen des Drehvideos: lokal -> Panorama = A^T
+  gl.uniformMatrix3fv(gl.getUniformLocation(pView, 'Rp'), false, mat3GL(R ? M.mul(M.T(S.A), R) : M.I));
+  setU(pView, 'view', '2f', vp.W, vp.H); setU(pView, 'vsize', '2f', S.vw, S.vh); setU(pView, 'scale', '1f', vp.scale);
+  setU(pView, 'f', '1f', vp.f); setU(pView, 'mode', '1i', mode); setU(pView, 'opac', '1f', S.opacity); setU(pView, 'hasPose', '1i', R ? 1 : 0);
+  const l = gl.getAttribLocation(pView, 'p'); gl.bindBuffer(gl.ARRAY_BUFFER, quad); gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l, 2, gl.FLOAT, false, 0, 0); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+  if (S.overlay === 'points' && R && c && ptsVao) {
+    gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA);
+    gl.useProgram(pPts); gl.bindVertexArray(ptsVao);
+    gl.uniformMatrix3fv(gl.getUniformLocation(pPts, 'Rl2c'), false, mat3GL(M.T(R)));
+    setU(pPts, 'cpos', '3f', c[0], c[1], c[2]); setU(pPts, 'view', '2f', vp.W, vp.H); setU(pPts, 'vsize', '2f', S.vw, S.vh);
+    setU(pPts, 'scale', '1f', vp.scale); setU(pPts, 'f', '1f', vp.f); setU(pPts, 'dpr', '1f', dpr); setU(pPts, 'opac', '1f', S.opacity);
+    gl.drawArrays(gl.POINTS, 0, ptsN); gl.bindVertexArray(null); gl.disable(gl.BLEND);
+  }
+  hx.clearRect(0, 0, hud.width, hud.height);
+  if (R && c && S.showRing) drawRing(R, c, vp);
+  if (R && c && S.showPins) drawPins(R, c, vp);
+  if (S.showMap) drawMap(R, c, vp);
+  if (S.showHud) drawHud(R, c);
+  // automatischer Abgleich; hängt der Thread (z. B. Seite pausiert), nach 8 s freigeben
+  if (S.busy && performance.now() - S.busyT > 8000) S.busy = false;
+  if (performance.now() - (S.lastTry || 0) > (S.fixCount ? VPS_INTERVAL : 500)) { S.lastTry = performance.now(); vps(); }
+}
+function drawRing(R, c, vp) {
+  hx.lineWidth = 1.5*dpr; hx.strokeStyle = 'rgba(0,255,255,.9)'; hx.fillStyle = 'rgba(0,255,255,.95)'; hx.font = `${11*dpr}px system-ui`; hx.textAlign = 'center';
+  const at = a => { const d = [Math.sin(a*DEG), 0, Math.cos(a*DEG)]; return toScreen(R, c, [c[0] + 60*d[0], c[1], c[2] + 60*d[2]], vp); };
+  hx.beginPath(); let prev = null;
+  for (let a = -180; a <= 180; a += 1) { const p = at(a);
+    if (p && prev && Math.abs(p[0] - prev[0]) < vp.W && Math.abs(p[1] - prev[1]) < vp.H) { hx.moveTo(prev[0], prev[1]); hx.lineTo(p[0], p[1]); } prev = p; }
+  hx.stroke();
+  for (let a = -180; a < 180; a += 5) { const p = at(a); if (!p || p[0] < 0 || p[0] > vp.W || p[1] < 0 || p[1] > vp.H) continue;
+    const big = a % 15 === 0, L = (big ? 14 : 7) * dpr; hx.beginPath(); hx.moveTo(p[0], p[1] - L); hx.lineTo(p[0], p[1] + L); hx.stroke();
+    if (big) hx.fillText(a + '°', p[0], p[1] - L - 3*dpr); }
+  hx.textAlign = 'left';
+}
+function drawPins(R, c, vp) {
+  hx.font = `bold ${13*dpr}px system-ui`;
+  for (const pin of S.map.meta.pins) {
+    const X = [pin.x, pin.y, pin.z], p = toScreen(R, c, X, vp); if (!p || p[0] < -50 || p[0] > vp.W + 50 || p[1] < -50 || p[1] > vp.H + 50) continue;
+    const a = toScreen(R, c, [X[0], X[1] + 1.5, X[2]], vp), b = toScreen(R, c, [X[0], X[1] - 1.5, X[2]], vp);
+    hx.strokeStyle = '#ffe600'; hx.lineWidth = 1.5*dpr;
+    if (a && b) { hx.beginPath(); hx.moveTo(a[0], a[1]); hx.lineTo(b[0], b[1]); hx.stroke(); }
+    hx.beginPath(); hx.arc(p[0], p[1], 9*dpr, 0, Math.PI*2); hx.stroke();
+    const d = len(sub(X, c)), t = `${pin.name} · ${d.toFixed(0)} m`;
+    const tw = hx.measureText(t).width; const lx = p[0] + 12*dpr + tw + 8*dpr > vp.W ? p[0] - 12*dpr - tw - 8*dpr : p[0] + 12*dpr;
+    hx.fillStyle = 'rgba(0,0,0,.6)'; hx.fillRect(lx, p[1] - 22*dpr, tw + 8*dpr, 18*dpr);
+    hx.fillStyle = '#ffe600'; hx.fillText(t, lx + 4*dpr, p[1] - 8*dpr);
+  }
+}
+// Lageplan: Grundriss aus der Karte, eigene Position und Blickrichtung
+function drawMap(R, c, vp) {
+  const sz = 150*dpr, x0 = vp.W - sz - 10*dpr, y0 = 10*dpr, sc = sz / 60;   // 60 m Ausschnitt
+  const ctr = c || S.marker; const cx = x0 + sz/2, cy = y0 + sz/2;
+  hx.save(); hx.fillStyle = 'rgba(0,0,0,.6)'; hx.fillRect(x0, y0, sz, sz); hx.beginPath(); hx.rect(x0, y0, sz, sz); hx.clip();
+  hx.fillStyle = 'rgba(220,230,255,.55)'; const F = S.floor;
+  for (let i = 0; i < F.length; i += 2) { const px = cx + (F[i] - ctr[0]) * sc, py = cy + (F[i+1] - ctr[2]) * sc; hx.fillRect(px, py, dpr, dpr); }
+  hx.fillStyle = '#ff2bd6'; hx.globalAlpha = 0.5; for (const w of S.map.meta.walk) hx.fillRect(cx + (w[0] - ctr[0]) * sc - dpr, cy + (w[2] - ctr[2]) * sc - dpr, 2*dpr, 2*dpr); hx.globalAlpha = 1;
+  hx.fillStyle = '#ff8c00'; hx.beginPath(); hx.arc(cx + (S.marker[0] - ctr[0]) * sc, cy + (S.marker[2] - ctr[2]) * sc, 4*dpr, 0, Math.PI*2); hx.fill();
+  if (c && R) { const f = M.v(R, [0,0,1]); const a = Math.atan2(f[0], f[2]), h = Math.atan(0.5 / (S.focalNorm || 1.3));
+    hx.fillStyle = 'rgba(0,255,255,.35)'; hx.beginPath(); hx.moveTo(cx, cy);
+    hx.lineTo(cx + Math.sin(a - h) * 40*dpr, cy + Math.cos(a - h) * 40*dpr); hx.lineTo(cx + Math.sin(a + h) * 40*dpr, cy + Math.cos(a + h) * 40*dpr); hx.closePath(); hx.fill();
+    hx.fillStyle = '#00ffff'; hx.beginPath(); hx.arc(cx, cy, 4*dpr, 0, Math.PI*2); hx.fill(); }
+  hx.restore(); hx.strokeStyle = 'rgba(255,255,255,.3)'; hx.strokeRect(x0, y0, sz, sz);
+  hx.fillStyle = 'rgba(255,255,255,.7)'; hx.font = `${10*dpr}px system-ui`; hx.fillText('10 m', x0 + 6*dpr, y0 + sz - 6*dpr);
+  hx.fillRect(x0 + 6*dpr, y0 + sz - 18*dpr, 10*sc, 2*dpr);
+}
+function drawHud(R, c) {
+  const L = S.last, ago = S.lastFix ? ((performance.now() - S.lastFix) / 1000).toFixed(1) + ' s' : '–';
+  const f2 = v => isFinite(v) ? v.toFixed(2) : '–';
+  const lines = [
+    R && c ? `Geortet · Abgleich vor ${ago}` : 'Suche Position … auf Fassaden richten',
+    `Punkte: ${L.inliers ?? 0} passend von ${L.pairs ?? 0}${L.subset ? ` (Karte ${L.subset})` : ''} · ${L.ms ? L.ms.toFixed(0) + ' ms' : ''}${L.reject ? ' · verworfen' : ''}${L.weak ? ' · schwach' : ''}${S.nfeat > 1000 ? ' · 2000 Merkmale' : ''}`,
+  ];
+  if (c) lines.push(`Position: x ${c[0].toFixed(1)} · z ${c[2].toFixed(1)} · Höhe ${c[1].toFixed(2)} m · zur Markierung ${Math.hypot(c[0] - S.marker[0], c[2] - S.marker[2]).toFixed(1)} m`);
+  lines.push(`Fehler vor Korrektur: ${f2(L.errBefore)}° · Rückprojektion: ${f2(L.reproj)} px · Positionssprung: ${f2(L.posJump)} m`);
+  lines.push(`Bildwinkel: ${S.focalNorm ? hfov().toFixed(1) + '°' + (S.fests.length < 5 ? ` (schätzt ${S.fests.length}/5)` : ` (${S.fests.length} Messungen)`) : 'wird bestimmt'} · Sensor: ${S.sensor ? 'ja' : 'nein'} · Korrektur: ${S.apply ? 'an' : 'aus'}`);
+  if (S.sensor) lines.push(`Zeitabgleich: ${S.lag} ms${S.capT ? ' (Bildzeit vom Browser)' : ''}${S.lagN >= 8 ? ` · Rest ${f2(S.lagCost)}°` : ` · sammelt (${S.lagN}/8)`} · Drehung ${isFinite(L.rate) ? L.rate.toFixed(0) + '°/s' : '–'}`);
+  const good = S.log.filter(r => isFinite(r.errBefore) && !r.warmup && !r.snap).slice(-20);
+  const st = good.filter(r => r.rate < 5).map(r => r.errBefore).sort((a, b) => a - b), mv = good.filter(r => !(r.rate < 5)).map(r => r.errBefore).sort((a, b) => a - b);
+  const md = a => a.length ? a[a.length >> 1].toFixed(2) + '°' : '–';
+  if (good.length) lines.push(`Letzte ${good.length}: ruhig ${md(st)} (${st.length}) · bewegt ${md(mv)} (${mv.length})`);
+  if (S.lastReset && S.sinceReset < 3) lines.push(`Ausrichtung neu gesetzt (${S.lastReset})`);
+  let fs = 12.5*dpr; hx.font = `${fs}px system-ui`; const maxW = hud.width - 150*dpr - 30*dpr;
+  let w = Math.max(...lines.map(t => hx.measureText(t).width)) + 16*dpr;
+  if (w > maxW) { fs *= maxW / w; hx.font = `${fs}px system-ui`; w = maxW; }
+  const lh = fs * 1.36;
+  hx.fillStyle = 'rgba(0,0,0,.55)'; hx.fillRect(8*dpr, 8*dpr, w, lines.length*lh + 10*dpr);
+  hx.fillStyle = '#fff'; lines.forEach((t, i) => hx.fillText(t, 16*dpr, 8*dpr + lh + i*lh));
+}
+
+// ------------------------------------------------------------------ Bedienung
+function toggleBtn(id, key, labels) { const b = $(id); b.onclick = () => { S[key] = !S[key]; b.className = S[key] ? 'on' : 'off'; if (labels) b.textContent = labels[S[key] ? 0 : 1]; }; }
+toggleBtn('bPins', 'showPins'); toggleBtn('bRing', 'showRing'); toggleBtn('bMap', 'showMap'); toggleBtn('bHud', 'showHud');
+toggleBtn('bCorr', 'apply', ['Korrektur an', 'Korrektur aus']);
+$('bOverlay').onclick = () => { const order = ['points', 'edges', 'pano', 'off'], names = { points: 'Kartenpunkte', edges: 'Kanten (nur Standpunkt)', pano: 'Panorama (nur Standpunkt)', off: 'Überlagerung aus' };
+  S.overlay = order[(order.indexOf(S.overlay) + 1) % order.length]; $('bOverlay').textContent = names[S.overlay]; $('bOverlay').className = S.overlay === 'off' ? 'off' : 'on'; };
+$('opacity').oninput = e => S.opacity = +e.target.value;
+$('bNow').onclick = () => { S.busy = false; vps({ force: true, notify: true }); };
+$('bCal').onclick = () => { S.busy = false; S.fests = []; vps({ calib: true, force: true, notify: true }); msg('Bildwinkel wird bestimmt … auf Fassaden richten', 2000); };
+$('bHide').onclick = () => { $('bar').style.display = 'none'; $('menuBtn').style.display = 'block'; };
+$('menuBtn').onclick = () => { $('bar').style.display = 'flex'; $('menuBtn').style.display = 'none'; };
+function download(name, text, type) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
+const CSV_COLS = ['time','ok','pairs','inliers','reproj','px','py','pz','distMarker','posJump','errBefore','rate','lag','yaw','pitch','focalNorm','sensor','applied','warmup','snap','subset','ms','reject','fest','posHeld','posSnap','weak','nfeat'];
+function csvOf(log) { return [CSV_COLS.join(';')].concat(log.map(r => CSV_COLS.map(k => { const v = r[k]; return typeof v === 'number' ? (isFinite(v) ? v.toFixed(3).replace('.', ',') : '') : (v ?? ''); }).join(';'))).join('\n'); }
+function csvName(log) { const t = (log[0] && log[0].time) || new Date().toISOString(); return `vps3-protokoll-${t.slice(0,19).replace(/:/g,'-')}.csv`; }
+$('bCsv').onclick = () => download(csvName(S.log), csvOf(S.log), 'text/csv');
+// Protokoll laufend im Browser sichern (übersteht Absturz, leeren Akku, Neuladen); beim Start wird das alte zum "letzten Protokoll"
+const LOG_KEY = 'vps3_log_aktuell', PREV_KEY = 'vps3_log_letztes';
+let saveT = 0;
+function saveLog(force) { if (!force && performance.now() - saveT < 3000) return; saveT = performance.now();
+  try { localStorage.setItem(LOG_KEY, JSON.stringify(S.log.slice(-3000))); } catch (e) { } }
+addEventListener('pagehide', () => saveLog(true));
+document.addEventListener('visibilitychange', () => { if (document.hidden) saveLog(true); });
+try { const old = localStorage.getItem(LOG_KEY); if (old && old.length > 2) { localStorage.setItem(PREV_KEY, old); } localStorage.removeItem(LOG_KEY); } catch (e) { }
+function prevLog() { try { return JSON.parse(localStorage.getItem(PREV_KEY) || '[]'); } catch (e) { return []; } }
+function dlPrev() { const L = prevLog(); if (!L.length) { msg('Kein früheres Protokoll gespeichert'); return; } download(csvName(L), csvOf(L), 'text/csv'); }
+if (prevLog().length) { const n = prevLog().length; for (const id of ['bPrev', 'goPrev']) { $(id).style.display = ''; $(id).textContent = `Letztes Protokoll (${n} Abgleiche)`; $(id).onclick = dlPrev; } }
+$('go').onclick = async () => {
+  try { await startSensor(); await startCam(); } catch (err) { alert('Kamera konnte nicht gestartet werden: ' + err.message); return; }
+  $('start').style.display = 'none'; $('bar').style.display = 'flex';
+};
+
+(async () => {
+  if (!gl) { $('refState').textContent = 'WebGL2 wird nicht unterstützt.'; return; }
+  try { await loadCv(); await startWorker(); } catch (e) { $('refState').textContent = e.message + '. Internetverbindung prüfen und neu laden.'; return; }
+  try { await activateMap(await loadMap()); } catch (e) { $('refState').textContent = 'Karte: ' + e.message; return; }
+  requestAnimationFrame(frame);
+})();
+}
+</script>
+</body>
+</html>

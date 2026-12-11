@@ -1,0 +1,9 @@
+# Python 3.11–3.13. Getestet mit den angegebenen Versionen (Linux x86_64, 2 CPU-Kerne, ohne GPU).
+# Installation:  pip install -r requirements.txt   und danach   python -m playwright install chromium
+numpy==2.5.3
+scipy==1.18.1
+opencv-contrib-python==5.0.0.93   # cv2: SIFT, ORB, solvePnP, undistortPoints; 4.10.x funktioniert ebenso
+pycolmap==4.2.1                   # Structure-from-Motion (sfm2.py, map3.py) und Lesen des Modells; API-Änderungen in anderen Versionen möglich
+playwright==1.63.0                # nur für Browser-Tests und export_ref_aus_browser.py
+# Außerdem nötig: ffmpeg (Einzelbilder aus Videos, Testvideos) im PATH.
+# Browser-Tests: Playwright-Chromium oder eigenes Chrome über --chrome bzw. Umgebungsvariable CHROME.

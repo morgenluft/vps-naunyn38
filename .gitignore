@@ -1,0 +1,39 @@
+# Arbeits- und Temp-Ordner der Pipeline
+arbeit/
+neu/
+testvideos/
+out_vps-daten/
+neu_referenz/
+web/vps-daten/
+VPS_Textpaket.txt
+VPS_Update_Text.txt
+VPS_Kontext_Aktuell.txt
+
+# Generierte Testartefakte
+*.y4m
+*_1.png
+*_edges.png
+*_pano.png
+snow_shot.png
+
+# Python & OS
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.DS_Store
+Thumbs.db
+
+# Große Offline-Rohdaten (liegen als ZIP in GitHub Releases)
+daten/karte/
+daten/referenz_panorama/
+tests/bildschirmaufnahmen/
+daten/bilder/*
+!daten/bilder/drehvideo_1fps/
+daten/bilder/drehvideo_1fps/*
+!daten/bilder/drehvideo_1fps/001.jpg
+!daten/bilder/rundgang_2fps/
+daten/bilder/rundgang_2fps/*
+!daten/bilder/rundgang_2fps/w_0120.jpg
+# Lokale ZIP-Archive ignorieren
+*.zip

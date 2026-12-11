@@ -1,0 +1,13 @@
+{
+  "hinweis": "Messpunkte (Nadeln). Richtung lon/lat in Grad im Panorama (wie ref.json). dist = von Hand festgelegte Entfernung von der Markierung in Metern (aktuelle Skala); KEINE Tiefe aus der Karte. Ursprünglich 30/8/40/22/44/80/40/28 m in der alten Skala, mal 0,887.",
+  "pins": [
+    {"name": "Ecke weißes Haus", "dist": 26.61},
+    {"name": "Torbogen", "dist": 7.1},
+    {"name": "Ecke gelbes Haus oben", "dist": 35.48},
+    {"name": "Haustür mit Schild", "dist": 19.51},
+    {"name": "Ecke weißes Eckhaus", "dist": 39.03},
+    {"name": "Fluchtpunkt Straße", "dist": 70.96},
+    {"name": "Ecke graues Haus oben", "dist": 35.48},
+    {"name": "P-Schild", "dist": 24.84}
+  ]
+}
