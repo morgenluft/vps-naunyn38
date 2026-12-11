@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<title>VPS-Test 3.3 Naunynstraße 38</title>
+<title>VPS-Test 3.4 Naunynstraße 38</title>
 <style>
   html,body{margin:0;height:100%;background:#000;color:#fff;font:14px/1.35 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden;touch-action:none}
   #gl,#hud{position:fixed;inset:0;width:100%;height:100%}
@@ -35,7 +35,7 @@
 <div id="msg"></div>
 
 <div class="panel" id="start">
-  <h1>VPS-Test 3.3 · Naunynstraße 38</h1>
+  <h1>VPS-Test 3.4 · Naunynstraße 38</h1>
   <p>Bestimmt Blickrichtung <b>und Position</b> aus dem Kamerabild, gegen die 3D-Karte des Platzes. Überlagerung: Kartenpunkte, Kanten, Messpunkte, Gradring, Lageplan.</p>
   <div class="step">
     <b>1. Karte</b>
@@ -71,7 +71,8 @@
 {
 // ------------------------------------------------------------------ Einstellungen
 const Q = new URLSearchParams(location.search);
-const CV_URLS = (Q.get('cv') ? [Q.get('cv')] : []).concat(['https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js', 'https://docs.opencv.org/4.10.0/opencv.js']);
+// OpenCV wird nur im Hintergrund-Thread gebraucht. Reihenfolge: ?cv=…, lokale Kopie (auch eine Ebene höher, z. B. /vps/pr-N/ → /vps/opencv.js), dann CDN
+const CV_URLS = (Q.get('cv') ? [Q.get('cv')] : []).concat(['./opencv.js', '../opencv.js', 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js', 'https://docs.opencv.org/4.10.0/opencv.js']);
 let CV_URL = CV_URLS[0];
 const DATA_URL = Q.get('data') || '/vps-daten/';
 const VPS_INTERVAL = 1200;
@@ -112,6 +113,8 @@ const S = {
   lag: 60, lagCost: NaN, lagN: 0, frameT: null, capT: false,
   C: null,                   // Sensorwelt -> lokale Welt
   Rfix: null, pos: null,     // letzte Ortung: Drehung Kamera->lokal, Position (m)
+  lastPosT: 0,               // Zeitpunkt der letzten tatsächlichen Änderung von S.pos
+  newFrame: false,           // neues Kamerabild seit dem letzten Hochladen der Textur
   lastFix: 0, fixCount: 0, sinceReset: 0, fixes: [], needSnap: true,
   apply: true, overlay: 'points', opacity: 0.85, showPins: true, showRing: true, showMap: true, showHud: true,
   last: {}, log: [], busy: false, nfeat: 1000,
@@ -119,18 +122,6 @@ const S = {
 if (Q.get('debug')) window.__S = S;
 const $ = id => document.getElementById(id);
 function msg(t, ms = 2500) { const m = $('msg'); m.textContent = t; m.style.display = 'block'; clearTimeout(msg.t); if (ms) msg.t = setTimeout(() => m.style.display = 'none', ms); }
-
-// ------------------------------------------------------------------ OpenCV
-async function loadCv() { let last; for (const u of CV_URLS) { try { CV_URL = u; return await loadCvFrom(u); } catch (e) { last = e; } } throw last; }
-function loadCvFrom(url) {
-  return new Promise((res, rej) => {
-    const s = document.createElement('script'); s.src = url; s.async = true;
-    s.onload = async () => { try { let c = window.cv;
-      if (c && !c.Mat && typeof c.then === 'function') c = await new Promise(r => c.then(m => { delete m.then; r(m); }));
-      if (!c.Mat) await new Promise(r => c.onRuntimeInitialized = r); window.cv = c; res(c); } catch (e) { rej(e); } };
-    s.onerror = () => rej(new Error('OpenCV konnte nicht geladen werden')); document.head.appendChild(s);
-  });
-}
 
 // ------------------------------------------------------------------ Hintergrund-Thread: Merkmale, Vergleich mit der Karte, Position (PnP)
 const WORKER_SRC = `
@@ -155,31 +146,53 @@ self.onmessage = async (e) => {
   const m = e.data;
   try {
     if (m.type === 'init') {
-      importScripts(m.cvUrl); let c = self.cv;
-      if (c && !c.Mat && typeof c.then === 'function') c = await new Promise(r => c.then(x => { delete x.then; r(x); }));
+      // Quellen der Reihe nach probieren (lokal zuerst, dann CDN)
+      let c = null, used = null, last = null;
+      for (const u of m.cvUrls) { try { importScripts(u); if (self.cv) { c = self.cv; used = u; break; } } catch (e) { last = e; } }
+      if (!c) throw new Error('OpenCV konnte nicht geladen werden' + (last ? ' (' + (last.message || last) + ')' : ''));
+      if (!c.Mat && typeof c.then === 'function') c = await new Promise(r => c.then(x => { delete x.then; r(x); }));
       if (!c.Mat) await new Promise(r => c.onRuntimeInitialized = r);
-      cv = c; getOrb(1000); bf = new cv.BFMatcher(cv.NORM_HAMMING, false); postMessage({ type: 'ready' });
+      cv = c; getOrb(1000); bf = new cv.BFMatcher(cv.NORM_HAMMING, false); postMessage({ type: 'ready', cvUrl: used });
     } else if (m.type === 'map') {
       N = m.n; X = m.xyz; if (D) D.delete(); D = new cv.Mat(N, 32, cv.CV_8U); D.data.set(m.desc); postMessage({ type: 'mapok' });
     } else if (m.type === 'q') {
       const t0 = performance.now();
-      const im = cv.matFromImageData(m.img); const g = new cv.Mat(); cv.cvtColor(im, g, cv.COLOR_RGBA2GRAY);
-      const kp = new cv.KeyPointVector(), de = new cv.Mat(), none = new cv.Mat();
-      getOrb(m.nfeat || 1000).detectAndCompute(g, none, kp, de);
-      let idx = subset(m.prior), Dm = D, own = false;
-      if (idx) { Dm = new cv.Mat(idx.length, 32, cv.CV_8U); for (let k = 0; k < idx.length; k++) Dm.data.set(D.data.subarray(idx[k]*32, idx[k]*32+32), k*32); own = true; }
+      const idx = subset(m.prior);
       const obj = [], img = []; let pairs = 0;
-      if (de.rows > 0) {
-        const mm = new cv.DMatchVectorVector(); bf.knnMatch(de, Dm, mm, 2);
-        for (let i = 0; i < mm.size(); i++) { const mv = mm.get(i);
-          if (mv.size() >= 2) { const a = mv.get(0), b = mv.get(1);
-            if (a.distance < 0.8 * b.distance) { const j = idx ? idx[a.trainIdx] : a.trainIdx; const p = kp.get(a.queryIdx).pt;
-              obj.push(X[j*3], X[j*3+1], X[j*3+2]); img.push(p.x, p.y); pairs++; } }
-          mv.delete(); }
-        mm.delete();
+      let im = null, g = null, kp = null, de = null, none = null, Dm = null, own = false;
+      try {
+        im = cv.matFromImageData(m.img); g = new cv.Mat(); cv.cvtColor(im, g, cv.COLOR_RGBA2GRAY);
+        kp = new cv.KeyPointVector(); de = new cv.Mat(); none = new cv.Mat();
+        getOrb(m.nfeat || 1000).detectAndCompute(g, none, kp, de);
+        Dm = D;
+        if (idx) { Dm = new cv.Mat(idx.length, 32, cv.CV_8U); own = true; for (let k = 0; k < idx.length; k++) Dm.data.set(D.data.subarray(idx[k]*32, idx[k]*32+32), k*32); }
+        if (de.rows > 0) {
+          // Ratio-Test räumlich entkoppelt: Vergleichspartner ist der beste Nachbar, dessen 3D-Punkt mindestens 0,25 m
+          // vom besten entfernt liegt. Doppelte Kartenpunkte (Rundgang + Panorama) blockieren sich so nicht mehr gegenseitig.
+          const mm = new cv.DMatchVectorVector();
+          try {
+            bf.knnMatch(de, Dm, mm, 6);
+            for (let i = 0; i < mm.size(); i++) { const mv = mm.get(i);
+              try {
+                const n = mv.size(); if (n < 2) continue;
+                const a = mv.get(0); if (a.distance > 64) continue;
+                const ja = idx ? idx[a.trainIdx] : a.trainIdx;
+                let b = null;
+                for (let k = 1; k < n; k++) { const c = mv.get(k); const jc = idx ? idx[c.trainIdx] : c.trainIdx;
+                  const dx = X[jc*3]-X[ja*3], dy = X[jc*3+1]-X[ja*3+1], dz = X[jc*3+2]-X[ja*3+2];
+                  if (dx*dx + dy*dy + dz*dz > 0.0625) { b = c; break; } }
+                // kein räumlich verschiedener Nachbar unter den 6: alle Kandidaten zeigen auf dieselbe Stelle -> eindeutig
+                if (b && !(a.distance < 0.8 * b.distance)) continue;
+                const p = kp.get(a.queryIdx).pt;
+                obj.push(X[ja*3], X[ja*3+1], X[ja*3+2]); img.push(p.x, p.y); pairs++;
+              } finally { mv.delete(); }
+            }
+          } finally { mm.delete(); }
+        }
+      } finally {
+        if (own && Dm) Dm.delete();
+        [im, g, kp, de, none].forEach(x => { if (x) x.delete(); });
       }
-      if (own) Dm.delete();
-      im.delete(); g.delete(); kp.delete(); de.delete(); none.delete();
       const W = m.img.width, H = m.img.height;
       let fn = m.fn, cal = null;
       if (pairs >= 15 && (m.calib || !fn)) {
@@ -236,11 +249,12 @@ function startWorker() {
   return new Promise((res, rej) => {
     worker = new Worker(URL.createObjectURL(new Blob([WORKER_SRC], { type: 'text/javascript' })));
     worker.onmessage = e => { const m = e.data;
-      if (m.type === 'ready') res();
+      if (m.type === 'ready') { if (m.cvUrl) CV_URL = m.cvUrl; res(); }
+      else if (m.type === 'err' && m.id == null) rej(new Error('Hintergrund-Thread: ' + m.msg));
       else if (m.type === 'mapok') S.workerMap = true;
       else if (m.type === 'res' || m.type === 'err') { const cb = wWait[m.id]; delete wWait[m.id]; cb && cb(m); } };
     worker.onerror = e => rej(new Error('Hintergrund-Thread: ' + e.message));
-    worker.postMessage({ type: 'init', cvUrl: new URL(CV_URL, location.href).href });
+    worker.postMessage({ type: 'init', cvUrls: CV_URLS.map(u => new URL(u, location.href).href) });
   });
 }
 
@@ -259,7 +273,10 @@ async function loadMap() {
   const get = async f => { const r = await fetch(DATA_URL + f + '?v=' + encodeURIComponent(meta.created)); if (!r.ok) throw new Error(f + ' fehlt (' + r.status + ')');
     const b = await r.blob(); $('prog').value = ++done / files.length; return b; };
   const [d, x, p, pano, edges] = await Promise.all(files.map(get));
-  const data = { meta, desc: new Uint8Array(await d.arrayBuffer()), xyz: new Float32Array(await x.arrayBuffer()), pts: await p.arrayBuffer(), pano, edges };
+  // Bilder als { buffer, type } statt Blob: Safari kann Blobs in IndexedDB nicht zuverlässig speichern
+  const raw = async b => ({ buffer: await b.arrayBuffer(), type: b.type });
+  const data = { meta, desc: new Uint8Array(await d.arrayBuffer()), xyz: new Float32Array(await x.arrayBuffer()), pts: await p.arrayBuffer(),
+    pano: await raw(pano), edges: await raw(edges) };
   if (data.desc.length !== meta.n * 32 || data.xyz.length !== meta.n * 3) throw new Error('Kartendateien passen nicht zusammen');
   try { await IDB.set(IDB_KEY, data); } catch (e) {}
   return data;
@@ -322,7 +339,12 @@ function newTex() { const t = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, 
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
   gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; }
 const camTex = newTex();
-async function texFromBlob(blob) { const bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }); const t = newTex();
+// Bild aus IndexedDB: neu { buffer, type }, ältere Einträge noch als Blob
+function asBlob(v) { return v instanceof Blob ? v : new Blob([v.buffer], { type: v.type || '' }); }
+async function texFromBlob(src) { const blob = asBlob(src); let bmp;
+  // ältere Safari-Versionen kennen das Options-Objekt nicht
+  try { bmp = await createImageBitmap(blob, { premultiplyAlpha: 'none', colorSpaceConversion: 'none' }); } catch (e) { bmp = await createImageBitmap(blob); }
+  const t = newTex();
   gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, bmp); bmp.close && bmp.close(); return t; }
 function setU(p, name, type, ...v) { const l = gl.getUniformLocation(p, name); if (l === null) return; gl['uniform' + type](l, ...v); }
 function mat3GL(R) { return new Float32Array([R[0],R[3],R[6],R[1],R[4],R[7],R[2],R[5],R[8]]); }
@@ -337,14 +359,23 @@ async function activateMap(data) {
 }
 
 // ------------------------------------------------------------------ Kamera und Sensor
+// iOS Safari liefert Bilder nur von einem <video> im DOM mit playsinline: unsichtbar einhängen
 const cam = document.createElement('video'); cam.playsInline = true; cam.muted = true; cam.autoplay = true;
+cam.setAttribute('playsinline', ''); cam.setAttribute('webkit-playsinline', ''); cam.setAttribute('muted', '');
+cam.style.cssText = 'position:fixed;left:0;top:0;width:1px;height:1px;opacity:0;pointer-events:none';
+document.body.appendChild(cam);
 async function startCam() {
   const st = await navigator.mediaDevices.getUserMedia({ audio: false, video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } } });
   cam.srcObject = st; await cam.play();
   await new Promise(r => { const chk = () => cam.videoWidth ? r() : setTimeout(chk, 50); chk(); });
   S.camOn = true; checkSize();
   if (cam.requestVideoFrameCallback) {
-    const cb = (now, meta) => { const t = meta.captureTime || meta.receiveTime; if (t > 0 && Math.abs(t - performance.now()) < 5000) { S.frameT = t; if (!S.capT) { S.capT = true; S.lag = 30; } } cam.requestVideoFrameCallback(cb); };
+    // Nur echte Aufnahmezeit (captureTime) gilt als "Bildzeit vom Browser"; receiveTime ist kein Ersatz dafür
+    const cb = (now, meta) => { S.newFrame = true;
+      const hasCap = typeof meta.captureTime === 'number' && meta.captureTime > 0;
+      const t = hasCap ? meta.captureTime : meta.receiveTime;
+      if (t > 0 && Math.abs(t - performance.now()) < 5000) { S.frameT = t; if (hasCap && !S.capT) { S.capT = true; S.lag = 30; } }
+      cam.requestVideoFrameCallback(cb); };
     cam.requestVideoFrameCallback(cb);
   }
 }
@@ -412,7 +443,9 @@ function vps(opts = {}) {
   const tcap = frameTime();
   const Rs = S.Rdev && S.hist.length ? sensorAt(tcap - S.lag) : null;
   const Rpred = currentRot(tcap);
-  const qw = 720, qh = Math.round(S.vh * qw / S.vw); qc.width = qw; qc.height = qh; qx.drawImage(cam, 0, 0, qw, qh);
+  const qw = 720, qh = Math.round(S.vh * qw / S.vw);
+  if (qc.width !== qw || qc.height !== qh) { qc.width = qw; qc.height = qh; }
+  qx.drawImage(cam, 0, 0, qw, qh);
   const img = qx.getImageData(0, 0, qw, qh);
   // Vorwissen: nur Kartenmerkmale in Blickrichtung (schneller), wenn die letzte Ortung frisch ist
   let prior = null;
@@ -451,12 +484,19 @@ function solve(m, c) {
       rec.ok = true; rec.px = pos[0]; rec.py = pos[1]; rec.pz = pos[2]; rec.distMarker = Math.hypot(pos[0] - S.marker[0], pos[2] - S.marker[2]);
       if (c.Rpred && c.Rs && S.C && !S.needSnap && S.sinceReset > 0) rec.errBefore = M.angle(c.Rpred, Rc2l);
       if (S.pos) rec.posJump = len(sub(pos, S.pos));
-      // Position: kleine Sprünge glätten, große übernehmen
-      if (!S.pos || performance.now() - S.lastFix > 6000) S.pos = pos;
-      else if (rec.posJump < 1.0) S.pos = S.pos.map((v, i) => v + (weak ? 0.2 : 0.35) * (pos[i] - v));
-      else if (S.cand && len(sub(pos, S.cand)) < 0.8) { S.pos = pos; rec.posSnap = true; }
-      else rec.posHeld = true;
-      S.cand = rec.posJump >= 1.0 ? pos : null;
+      // Position: kleine Sprünge glätten, große übernehmen, wenn sie zur Gehgeschwindigkeit passen,
+      // bestätigt werden oder die Position zu lange (S.lastPosT) unverändert festgehalten wurde
+      const now = performance.now();
+      if (!S.pos || now - S.lastFix > 6000) { S.pos = pos; S.lastPosT = now; }
+      else if (rec.posJump < 1.0) { S.pos = S.pos.map((v, i) => v + (weak ? 0.2 : 0.35) * (pos[i] - v)); S.lastPosT = now; }
+      else {
+        const dtPos = (now - (S.lastPosT || 0)) / 1000;
+        const speedOk = m.inliers >= 25 && m.reproj <= 2.5 && rec.posJump / Math.max(0.4, dtPos) <= 2.2;
+        const candOk = S.cand && len(sub(pos, S.cand)) < 1.2;
+        if (dtPos > 6 || speedOk || candOk) { S.pos = pos; S.lastPosT = now; rec.posSnap = true; }
+        else rec.posHeld = true;
+      }
+      S.cand = rec.posHeld ? pos : null;
       S.Rfix = Rc2l; S.lastFix = performance.now(); S.fixCount++; S.sinceReset++;
       if (c.Rs) {
         const Cnew = M.mul(Rc2l, M.T(c.Rs));
@@ -494,7 +534,8 @@ function frame() {
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, vp.W, vp.H); gl.disable(gl.BLEND);
   gl.useProgram(pView); gl.bindVertexArray(null);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, camTex);
-  if (cam.readyState >= 2) gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cam);
+  // Kamerabild nur hochladen, wenn ein neues da ist (ohne requestVideoFrameCallback: jedes Mal)
+  if (cam.readyState >= 2 && (S.newFrame || !cam.requestVideoFrameCallback)) { gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, cam); S.newFrame = false; }
   const mode = { off: 0, points: 0, edges: 1, pano: 2 }[S.overlay];
   gl.activeTexture(gl.TEXTURE1); gl.bindTexture(gl.TEXTURE_2D, S.overlay === 'edges' ? S.edgeTex : S.panoTex);
   setU(pView, 'cam', '1i', 0); setU(pView, 'ovl', '1i', 1);
@@ -547,14 +588,27 @@ function drawPins(R, c, vp) {
   }
 }
 // Lageplan: Grundriss aus der Karte, eigene Position und Blickrichtung
+// Statischer Teil (Grundriss, Rundgang, Markierung) wird einmal je dpr vorgerendert und dann nur verschoben gezeichnet
+function buildMapLayer(sc) {
+  const F = S.floor, W = S.map.meta.walk, mk = S.marker;
+  let xa = mk[0], xb = mk[0], za = mk[2], zb = mk[2];
+  for (let i = 0; i < F.length; i += 2) { xa = Math.min(xa, F[i]); xb = Math.max(xb, F[i]); za = Math.min(za, F[i+1]); zb = Math.max(zb, F[i+1]); }
+  for (const w of W) { xa = Math.min(xa, w[0]); xb = Math.max(xb, w[0]); za = Math.min(za, w[2]); zb = Math.max(zb, w[2]); }
+  const pad = 6*dpr, cv = document.createElement('canvas');
+  cv.width = Math.min(8192, Math.ceil((xb - xa) * sc + 2*pad)); cv.height = Math.min(8192, Math.ceil((zb - za) * sc + 2*pad));
+  const g = cv.getContext('2d'), X = x => pad + (x - xa) * sc, Z = z => pad + (z - za) * sc;
+  g.fillStyle = 'rgba(220,230,255,.55)';
+  for (let i = 0; i < F.length; i += 2) g.fillRect(X(F[i]), Z(F[i+1]), dpr, dpr);
+  g.fillStyle = '#ff2bd6'; g.globalAlpha = 0.5; for (const w of W) g.fillRect(X(w[0]) - dpr, Z(w[2]) - dpr, 2*dpr, 2*dpr); g.globalAlpha = 1;
+  g.fillStyle = '#ff8c00'; g.beginPath(); g.arc(X(mk[0]), Z(mk[2]), 4*dpr, 0, Math.PI*2); g.fill();
+  S.mapLayer = { cv, xa, za, pad, sc, dpr };
+}
 function drawMap(R, c, vp) {
   const sz = 150*dpr, x0 = vp.W - sz - 10*dpr, y0 = 10*dpr, sc = sz / 60;   // 60 m Ausschnitt
   const ctr = c || S.marker; const cx = x0 + sz/2, cy = y0 + sz/2;
   hx.save(); hx.fillStyle = 'rgba(0,0,0,.6)'; hx.fillRect(x0, y0, sz, sz); hx.beginPath(); hx.rect(x0, y0, sz, sz); hx.clip();
-  hx.fillStyle = 'rgba(220,230,255,.55)'; const F = S.floor;
-  for (let i = 0; i < F.length; i += 2) { const px = cx + (F[i] - ctr[0]) * sc, py = cy + (F[i+1] - ctr[2]) * sc; hx.fillRect(px, py, dpr, dpr); }
-  hx.fillStyle = '#ff2bd6'; hx.globalAlpha = 0.5; for (const w of S.map.meta.walk) hx.fillRect(cx + (w[0] - ctr[0]) * sc - dpr, cy + (w[2] - ctr[2]) * sc - dpr, 2*dpr, 2*dpr); hx.globalAlpha = 1;
-  hx.fillStyle = '#ff8c00'; hx.beginPath(); hx.arc(cx + (S.marker[0] - ctr[0]) * sc, cy + (S.marker[2] - ctr[2]) * sc, 4*dpr, 0, Math.PI*2); hx.fill();
+  if (!S.mapLayer || S.mapLayer.dpr !== dpr || S.mapLayer.sc !== sc) buildMapLayer(sc);
+  const L = S.mapLayer; hx.drawImage(L.cv, Math.round(cx - (ctr[0] - L.xa) * sc - L.pad), Math.round(cy - (ctr[2] - L.za) * sc - L.pad));
   if (c && R) { const f = M.v(R, [0,0,1]); const a = Math.atan2(f[0], f[2]), h = Math.atan(0.5 / (S.focalNorm || 1.3));
     hx.fillStyle = 'rgba(0,255,255,.35)'; hx.beginPath(); hx.moveTo(cx, cy);
     hx.lineTo(cx + Math.sin(a - h) * 40*dpr, cy + Math.cos(a - h) * 40*dpr); hx.lineTo(cx + Math.sin(a + h) * 40*dpr, cy + Math.cos(a + h) * 40*dpr); hx.closePath(); hx.fill();
@@ -621,8 +675,15 @@ $('go').onclick = async () => {
 
 (async () => {
   if (!gl) { $('refState').textContent = 'WebGL2 wird nicht unterstützt.'; return; }
-  try { await loadCv(); await startWorker(); } catch (e) { $('refState').textContent = e.message + '. Internetverbindung prüfen und neu laden.'; return; }
-  try { await activateMap(await loadMap()); } catch (e) { $('refState').textContent = 'Karte: ' + e.message; return; }
+  // Hintergrund-Thread (mit OpenCV) und Karte parallel laden
+  let data;
+  try {
+    [, data] = await Promise.all([
+      startWorker().catch(e => { throw new Error(e.message + '. Internetverbindung prüfen und neu laden.'); }),
+      loadMap().catch(e => { throw new Error('Karte: ' + e.message); })
+    ]);
+  } catch (e) { $('refState').textContent = e.message; return; }
+  try { await activateMap(data); } catch (e) { $('refState').textContent = 'Karte: ' + e.message; return; }
   requestAnimationFrame(frame);
 })();
 }
