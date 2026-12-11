@@ -70,38 +70,55 @@ jobs:
             exit 0
           fi
           sudo apt-get update && sudo apt-get install -y lftp
-          BASE="${DEPLOY_PATH:-.}"
-          [ "$BASE" != "/" ] && BASE="${BASE%/}"
-          PROTO="${DEPLOY_PROTOCOL:-sftp}"
-          PORT="${DEPLOY_PORT:-22}"
+          HOST="${DEPLOY_HOST#https://}"
+          HOST="${HOST#http://}"
+          HOST="${HOST#sftp://}"
+          HOST="${HOST#ftp://}"
+          HOST="${HOST%%/*}"
+          PREFIX=""
+          if [ -n "$DEPLOY_PATH" ] && [ "$DEPLOY_PATH" != "." ]; then
+            PREFIX="${DEPLOY_PATH%/}/"
+          fi
+          PROTO="${DEPLOY_PROTOCOL:-ftp}"
+          PORT="${DEPLOY_PORT:-21}"
           export LFTP_PASSWORD="$DEPLOY_PASS"
 
           if [ "${{ github.event_name }}" = "push" ]; then
-            lftp --env-password -u "$DEPLOY_USER" "$PROTO://$DEPLOY_HOST:$PORT" <<EOF
+            lftp --env-password -u "$DEPLOY_USER" "$PROTO://$HOST:$PORT" <<EOF
+          set dns:order "inet"
           set net:max-retries 2
-          set net:timeout 20
+          set net:reconnect-interval-base 5
+          set net:timeout 15
           set sftp:auto-confirm yes
+          set ftp:passive-mode yes
           set ftp:ssl-allow yes
+          set ftp:ssl-protect-data yes
           set ssl:verify-certificate no
-          mkdir -pf "$BASE/vps"
-          mkdir -pf "$BASE/vps-daten"
-          put -O "$BASE/vps" web/index.html
-          put -O "$BASE/vps" web/.htaccess
-          mirror -R --ignore-time --include-glob="opencv.js" web "$BASE/vps"
-          mirror -R daten/server_vps-daten "$BASE/vps-daten"
+          mkdir -p "${PREFIX}vps"
+          mkdir -p "${PREFIX}vps-daten"
+          set cmd:fail-exit yes
+          put -O "${PREFIX}vps" web/index.html
+          put -O "${PREFIX}vps" web/.htaccess
+          mirror -R --ignore-time --include-glob="opencv.js" web "${PREFIX}vps"
+          mirror -R daten/server_vps-daten "${PREFIX}vps-daten"
           bye
           EOF
           else
             PR_NUM="${{ github.event.pull_request.number }}"
-            lftp --env-password -u "$DEPLOY_USER" "$PROTO://$DEPLOY_HOST:$PORT" <<EOF
+            lftp --env-password -u "$DEPLOY_USER" "$PROTO://$HOST:$PORT" <<EOF
+          set dns:order "inet"
           set net:max-retries 2
-          set net:timeout 20
+          set net:reconnect-interval-base 5
+          set net:timeout 15
           set sftp:auto-confirm yes
+          set ftp:passive-mode yes
           set ftp:ssl-allow yes
+          set ftp:ssl-protect-data yes
           set ssl:verify-certificate no
-          mkdir -pf "$BASE/vps/pr-$PR_NUM"
-          put -O "$BASE/vps/pr-$PR_NUM" web/index.html
-          put -O "$BASE/vps/pr-$PR_NUM" web/.htaccess
+          mkdir -p "${PREFIX}vps/pr-$PR_NUM"
+          set cmd:fail-exit yes
+          put -O "${PREFIX}vps/pr-$PR_NUM" web/index.html
+          put -O "${PREFIX}vps/pr-$PR_NUM" web/.htaccess
           bye
           EOF
           fi
@@ -157,18 +174,29 @@ jobs:
         run: |
           if [ -z "$DEPLOY_HOST" ]; then exit 0; fi
           sudo apt-get update && sudo apt-get install -y lftp
-          BASE="${DEPLOY_PATH:-.}"
-          [ "$BASE" != "/" ] && BASE="${BASE%/}"
-          PROTO="${DEPLOY_PROTOCOL:-sftp}"
-          PORT="${DEPLOY_PORT:-22}"
+          HOST="${DEPLOY_HOST#https://}"
+          HOST="${HOST#http://}"
+          HOST="${HOST#sftp://}"
+          HOST="${HOST#ftp://}"
+          HOST="${HOST%%/*}"
+          PREFIX=""
+          if [ -n "$DEPLOY_PATH" ] && [ "$DEPLOY_PATH" != "." ]; then
+            PREFIX="${DEPLOY_PATH%/}/"
+          fi
+          PROTO="${DEPLOY_PROTOCOL:-ftp}"
+          PORT="${DEPLOY_PORT:-21}"
           PR_NUM="${{ github.event.pull_request.number }}"
           export LFTP_PASSWORD="$DEPLOY_PASS"
-          lftp --env-password -u "$DEPLOY_USER" "$PROTO://$DEPLOY_HOST:$PORT" <<EOF
+          lftp --env-password -u "$DEPLOY_USER" "$PROTO://$HOST:$PORT" <<EOF
+          set dns:order "inet"
           set net:max-retries 2
+          set net:reconnect-interval-base 5
           set net:timeout 15
           set sftp:auto-confirm yes
+          set ftp:passive-mode yes
           set ftp:ssl-allow yes
+          set ftp:ssl-protect-data yes
           set ssl:verify-certificate no
-          rm -rf "$BASE/vps/pr-$PR_NUM"
+          rm -rf "${PREFIX}vps/pr-$PR_NUM"
           bye
           EOF
