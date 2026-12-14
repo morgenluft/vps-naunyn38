@@ -10,7 +10,7 @@ def main():
     ap.add_argument('--ymin', type=float, default=-0.15)
     ap.add_argument('--ymax', type=float, default=25.0)
     ap.add_argument('--rmax', type=float, default=70.0)
-    ap.add_argument('--cell', type=float, default=0.20)
+    ap.add_argument('--cell', type=float, default=0.0, help='Voxel für Deduplizierung; 0 = aus (Standard, Messung 14.12.: kostet Treffer bei schlechten Bildern)')
     ap.add_argument('--max-per-cell', type=int, default=6)
     ap.add_argument('--ham-thresh', type=int, default=24)
     args = ap.parse_args()
