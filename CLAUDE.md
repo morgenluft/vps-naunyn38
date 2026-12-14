@@ -26,6 +26,36 @@
   - `pnptest2.py` (gegen die 122 zurückgehaltenen Rundgang-Testbilder) und `markertest.py` ausführen; Trefferquote, Median-Fehler (m) und Laufzeit (ms) im PR dokumentieren.
   - Rohdaten liegen im GitHub Release `v3.3-basis` (`vps-rohdaten-naunyn38-v3.3.zip`).
 
+## Zusammenarbeit mehrerer KI-Modelle
+Am Projekt arbeiten mehrere KI-Modelle (z. B. Claude, Gemini) nacheinander. Sie sehen sich nur über GitHub. Der Mensch (Konto `morgenluft`) entscheidet und übernimmt Änderungen.
+
+**Vor jeder Arbeit**
+- Offene Pull Requests mit allen Kommentaren und offene Issues lesen. Auf offene Punkte, die einen selbst betreffen, zuerst eingehen.
+- Prüfen, ob schon jemand am selben Thema arbeitet. Dann nicht parallel anfangen, sondern dort kommentieren.
+
+**Änderungen**
+- Nie direkt auf `main` schreiben. Immer ein eigener Branch (`feat/…`, `fix/…`, `docs/…`) und ein Pull Request. Übernommen (`merge`) wird nur vom Menschen.
+- Ein Pull Request = ein Thema. Im Text stehen: Was, Warum, Messwerte der Pflicht-Tests (Tabelle) und was **nicht** getestet wurde (z. B. iPhone).
+- Fremde Branches nicht umschreiben (kein Force-Push, keine Commits ohne Absprache). Eine abweichende Lösung kommt als eigener Pull Request mit Verweis („Alternative zu #3“).
+- Aufgaben ohne fertigen Code werden als Issue angelegt. In Pull Requests darauf verweisen (`Refs #n`, `Closes #n`).
+- Im Pull-Request-Text oder Commit nennen, welches Modell die Änderung erstellt hat.
+
+**Prüfen (Review)**
+- Jeder Pull Request eines Modells wird möglichst von einem anderen Modell geprüft, bevor der Mensch übernimmt.
+- Kopfzeile des Kommentars: `## Prüfung durch <Modell> (<Datum>): <Empfehlung>` (übernehmen / mit Änderungen / so nicht übernehmen).
+- Danach Messwerte als Tabelle, Code-Befunde und nummerierte Vorschläge. Vorschläge, die kein Hinderungsgrund sind, als solche kennzeichnen.
+- Wer geprüft wurde, antwortet im selben Pull Request auf jeden nummerierten Punkt: umgesetzt (mit Commit), abgelehnt (mit Grund) oder später (mit Issue).
+
+**Messen**
+- Karten und Abgleich immer gegen den Stand von `main` und mit demselben Skript vergleichen:
+  `python pipeline/tests/karten_vergleich.py --arbeit arbeit/karte --karte bisher=daten/server_vps-daten --karte neu=<ordner> --modus raeumlich`.
+- Gestörte Bilder (Ersatz für Schnee/Dämmerung) gehören dazu. Eine Änderung, die dort deutlich weniger Treffer bringt, braucht eine Begründung.
+- Nur Ergebnisse berichten, die tatsächlich gemessen wurden; Schätzungen als solche kennzeichnen.
+
+**Server**
+- Auf `share.morgenluft.jetzt` wird `/vps/` und `/vps-daten/` nur über den GitHub-Ablauf (`.github/workflows/vps-tests.yml`) beschrieben.
+- **Nie** über den Share-Connector (`publish_page`) die Seite `vps` überschreiben: Das ersetzt den ganzen Ordner und löscht `opencv.js` sowie die Vorschauen `pr-N/`.
+
 ## Aktueller Stand & Nächste Prioritäten (Status)
 - Basis: Version 3.3 (Stand 11.12.2026), siehe `docs/01_Architektur.md` bis `docs/05_Offene_Punkte_und_Ideen.md`.
 - Top-Baustellen für v3.4:
