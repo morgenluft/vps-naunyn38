@@ -134,9 +134,11 @@ jobs:
             PR_NUM="${{ github.event.pull_request.number }}"
             lftp --env-password -u "$DEPLOY_USER" "$PROTO://$HOST:$PORT" <<EOF
           mkdir -p "${PREFIX}vps/pr-$PR_NUM"
+          mkdir -p "${PREFIX}vps/pr-$PR_NUM/vps-daten"
           set cmd:fail-exit yes
           put -O "${PREFIX}vps/pr-$PR_NUM" web/index.html
           put -O "${PREFIX}vps/pr-$PR_NUM" web/.htaccess
+          mirror -R daten/server_vps-daten "${PREFIX}vps/pr-$PR_NUM/vps-daten"
           bye
           EOF
           fi
@@ -148,7 +150,7 @@ jobs:
           script: |
             const pr = context.payload.pull_request.number;
             const sha = context.payload.pull_request.head.sha.slice(0, 7);
-            const url = `https://share.morgenluft.jetzt/vps/pr-${pr}/?cv=/vps/opencv.js&v=${sha}`;
+            const url = `https://share.morgenluft.jetzt/vps/pr-${pr}/?cv=/vps/opencv.js&data=/vps/pr-${pr}/vps-daten/&v=${sha}`;
             const marker = '<!-- vps-preview-link -->';
             const body = `${marker}\n### Smartphone-Testlink bereit (PR #${pr})\n\n` +
               `- **Testseite öffnen:** ${url}\n` +
