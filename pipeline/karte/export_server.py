@@ -47,7 +47,10 @@ def main():
     D = np.load(os.path.join(K, 'db5_desc.npy')).astype(np.uint8); X = np.load(os.path.join(K, 'db5_xyz.npy')).astype('<f4')
     assert D.shape[1] == 32 and len(D) == len(X)
     D.tofile(os.path.join(a.out, 'map_desc.bin')); X.tofile(os.path.join(a.out, 'map_xyz.bin'))
-    r = pycolmap.Reconstruction(os.path.join(K, 'colmap_modell'))
+    colmap_dir = os.path.join(K, 'colmap_modell')
+    if not os.path.isdir(colmap_dir):
+        colmap_dir = os.path.join(K, 'sparse3', '0')
+    r = pycolmap.Reconstruction(colmap_dir)
     pts = list(r.points3D.values())
     P = T(np.array([p.xyz for p in pts])); E = np.array([p.error for p in pts]); L = np.array([p.track.length() for p in pts])
     C = np.array([p.color for p in pts], dtype=np.uint8)
