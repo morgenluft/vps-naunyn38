@@ -39,7 +39,7 @@ jobs:
       - name: Headless-Ortung und Protokoll-Speicherung testen
         run: |
           python pipeline/tests/test_headless.py --cam testvideos/still.y4m --name markierung --sekunden 20
-          python pipeline/tests/test_schwache_ortung.py --cam testvideos/stoerung.y4m --sekunden 25
+          python pipeline/tests/test_schwache_ortung.py --cam testvideos/stoerung.y4m --sekunden 30
           python pipeline/tests/test_protokoll_speichern.py --cam testvideos/still.y4m
 
       - name: Kontroll-Screenshots als Artefakt speichern
