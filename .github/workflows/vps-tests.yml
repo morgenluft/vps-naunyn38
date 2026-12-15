@@ -137,6 +137,8 @@ jobs:
           set cmd:fail-exit yes
           put -O "${PREFIX}vps/pr-$PR_NUM" web/index.html
           put -O "${PREFIX}vps/pr-$PR_NUM" web/.htaccess
+          mkdir -p "${PREFIX}vps/pr-$PR_NUM/vps-daten"
+          mirror -R daten/server_vps-daten "${PREFIX}vps/pr-$PR_NUM/vps-daten"
           bye
           EOF
           fi
@@ -148,12 +150,12 @@ jobs:
           script: |
             const pr = context.payload.pull_request.number;
             const sha = context.payload.pull_request.head.sha.slice(0, 7);
-            const url = `https://share.morgenluft.jetzt/vps/pr-${pr}/?cv=/vps/opencv.js&v=${sha}`;
+            const url = `https://share.morgenluft.jetzt/vps/pr-${pr}/?cv=/vps/opencv.js&data=/vps/pr-${pr}/vps-daten/&v=${sha}`;
             const marker = '<!-- vps-preview-link -->';
             const body = `${marker}\n### Smartphone-Testlink bereit (PR #${pr})\n\n` +
               `- **Testseite öffnen:** ${url}\n` +
               `- **Geprüfter Stand:** Commit \`${sha}\` (Headless-Tests bestanden)\n` +
-              `- *Lädt Kartendaten aus \`/vps-daten/\` und \`/vps/opencv.js\` direkt von morgenluft.jetzt.*`;
+              `- *Lädt die Kartendaten dieses Pull Requests aus \`/vps/pr-${pr}/vps-daten/\` und \`/vps/opencv.js\` von morgenluft.jetzt.*`;
             const { data: comments } = await github.rest.issues.listComments({
               owner: context.repo.owner,
               repo: context.repo.repo,

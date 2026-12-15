@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<title>VPS-Test 3.5 Naunynstraße 38</title>
+<title>VPS-Test 3.6 Naunynstraße 38</title>
 <style>
   html,body{margin:0;height:100%;background:#000;color:#fff;font:14px/1.35 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden;touch-action:none}
   #gl,#hud{position:fixed;inset:0;width:100%;height:100%}
@@ -35,7 +35,7 @@
 <div id="msg"></div>
 
 <div class="panel" id="start">
-  <h1>VPS-Test 3.5 · Naunynstraße 38</h1>
+  <h1>VPS-Test 3.6 · Naunynstraße 38</h1>
   <p>Bestimmt Blickrichtung <b>und Position</b> aus dem Kamerabild, gegen die 3D-Karte des Platzes. Überlagerung: Kartenpunkte, Kanten, Messpunkte, Gradring, Lageplan.</p>
   <div class="step">
     <b>1. Karte</b>
@@ -75,7 +75,9 @@ const Q = new URLSearchParams(location.search);
 const CV_URLS = (Q.get('cv') ? [Q.get('cv')] : []).concat(['./opencv.js', '../opencv.js', 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js', 'https://docs.opencv.org/4.10.0/opencv.js']);
 let CV_URL = CV_URLS[0];
 const DATA_URL = Q.get('data') || '/vps-daten/';
-const VERSION = '3.5';
+// Vergleichsschalter für Tests: ?vis=0 schaltet den Sichtbarkeits-Filter ab, ?qw=540 verkleinert das Abfragebild
+const VIS_ON = Q.get('vis') !== '0', QW = Math.max(320, Math.min(1280, +Q.get('qw') || 720));
+const VERSION = '3.6';
 const VPS_INTERVAL = 1200;
 const DEG = Math.PI / 180;
 const IDB_KEY = 'naunyn38-karte-v3';
@@ -129,14 +131,31 @@ function msg(t, ms = 2500) { const m = $('msg'); m.textContent = t; m.style.disp
 
 // ------------------------------------------------------------------ Hintergrund-Thread: Merkmale, Vergleich mit der Karte, Position (PnP)
 const WORKER_SRC = `
-let cv, bf, D = null, X = null, N = 0; const orbs = {};
+let cv, bf, D = null, X = null, N = 0, SRC = null, CAMS = null, PANO = 65535, MK = null; const orbs = {};
 function getOrb(n) { return orbs[n] || (orbs[n] = new cv.ORB(n)); }
+// Vorwissen (bekannte Position + vorhergesagte Blickrichtung): nur einen Teil der Karte prüfen.
+// 1. Sichtbarkeit (ab 3.6, braucht map_src.bin): nur Merkmale, die eine Rundgang-Kamera im Umkreis VIS_R mit ähnlicher
+//    Blickrichtung (±60°) gesehen hat – Panorama-Merkmale, wenn die Markierung im Umkreis liegt – und die im Sichtkegel liegen.
+//    2. Zu wenige Kandidaten: bisheriger Sichtkegel 0,5–80 m.  3. Auch das zu wenig: ganze Karte.
+//    (Sichtkegel bis 40 m statt 80 m wurde gemessen: kaum weniger Kandidaten, kein Gewinn – siehe PR zu 3.6.)
+const VIS_R = 6, VIS_COS = Math.cos(60 * Math.PI / 180), MIN_SUB = 300;
 function subset(prior) {
-  if (!prior) return null;
-  const idx = []; const c = prior.c, f = prior.fw, cosT = Math.cos(prior.half);
+  if (!prior) return { idx: null, art: 0 };
+  const c = prior.c, f = prior.fw, cosT = Math.cos(prior.half);
+  let camOk = null, panoOk = false;
+  if (SRC && CAMS && prior.vis !== false) {
+    camOk = new Uint8Array(CAMS.length);
+    for (let k = 0; k < CAMS.length; k++) { const q = CAMS[k];
+      camOk[k] = Math.hypot(q[0]-c[0], q[1]-c[1], q[2]-c[2]) <= VIS_R && q[3]*f[0]+q[4]*f[1]+q[5]*f[2] >= VIS_COS ? 1 : 0; }
+    panoOk = !!MK && Math.hypot(MK[0]-c[0], MK[1]-c[1], MK[2]-c[2]) <= VIS_R;
+  }
+  const kegel = [], sicht = [];
   for (let i = 0; i < N; i++) { const dx = X[i*3]-c[0], dy = X[i*3+1]-c[1], dz = X[i*3+2]-c[2]; const d = Math.hypot(dx, dy, dz);
-    if (d < 0.5 || d > 80) continue; if ((dx*f[0]+dy*f[1]+dz*f[2]) / d > cosT) idx.push(i); }
-  return idx.length > 300 ? idx : null;
+    if (d < 0.5 || d > 80) continue; if ((dx*f[0]+dy*f[1]+dz*f[2]) / d <= cosT) continue;
+    kegel.push(i);
+    if (camOk) { const s = SRC[i]; if (s === PANO ? panoOk : camOk[s]) sicht.push(i); } }
+  if (sicht.length > MIN_SUB) return { idx: sicht, art: 2 };
+  return kegel.length > MIN_SUB ? { idx: kegel, art: 1 } : { idx: null, art: 0 };
 }
 function pnp(obj, img, n, fpx, w, h, iters, thr) {
   const O = cv.matFromArray(n, 3, cv.CV_64F, obj), I = cv.matFromArray(n, 2, cv.CV_64F, img);
@@ -158,10 +177,12 @@ self.onmessage = async (e) => {
       if (!c.Mat) await new Promise(r => c.onRuntimeInitialized = r);
       cv = c; getOrb(1000); bf = new cv.BFMatcher(cv.NORM_HAMMING, false); postMessage({ type: 'ready', cvUrl: used });
     } else if (m.type === 'map') {
-      N = m.n; X = m.xyz; if (D) D.delete(); D = new cv.Mat(N, 32, cv.CV_8U); D.data.set(m.desc); postMessage({ type: 'mapok' });
+      N = m.n; X = m.xyz; if (D) D.delete(); D = new cv.Mat(N, 32, cv.CV_8U); D.data.set(m.desc);
+      SRC = m.src && m.src.length === N && m.cams ? m.src : null; CAMS = SRC ? m.cams : null; PANO = m.srcPano ?? 65535; MK = m.marker || null;
+      postMessage({ type: 'mapok', vis: !!SRC });
     } else if (m.type === 'q') {
       const t0 = performance.now();
-      const idx = subset(m.prior);
+      const sub = subset(m.prior), idx = sub.idx;
       const obj = [], img = [], hams = []; let pairs = 0;
       let im = null, g = null, kp = null, de = null, none = null, Dm = null, own = false;
       try {
@@ -244,7 +265,7 @@ self.onmessage = async (e) => {
           [Om, Im, K, dist, rv, tv, Rm].forEach(mm => mm.delete());
         } else out.inliers = r.n;
       }
-      out.ms = performance.now() - t0; out.subset = idx ? idx.length : N;
+      out.ms = performance.now() - t0; out.subset = idx ? idx.length : N; out.subsetArt = sub.art;
       postMessage(out);
     }
   } catch (err) { postMessage({ type: 'err', id: m.id, msg: String(err && err.message || err) }); }
@@ -256,7 +277,7 @@ function startWorker() {
     worker.onmessage = e => { const m = e.data;
       if (m.type === 'ready') { if (m.cvUrl) CV_URL = m.cvUrl; res(); }
       else if (m.type === 'err' && m.id == null) rej(new Error('Hintergrund-Thread: ' + m.msg));
-      else if (m.type === 'mapok') S.workerMap = true;
+      else if (m.type === 'mapok') { S.workerMap = true; S.visMap = !!m.vis; }
       else if (m.type === 'res' || m.type === 'err') { const cb = wWait[m.id]; delete wWait[m.id]; cb && cb(m); } };
     worker.onerror = e => rej(new Error('Hintergrund-Thread: ' + e.message));
     worker.postMessage({ type: 'init', cvUrls: CV_URLS.map(u => new URL(u, location.href).href) });
@@ -272,16 +293,21 @@ const IDB = {
 async function loadMap() {
   const meta = await fetch(DATA_URL + 'map_meta.json', { cache: 'no-store' }).then(r => { if (!r.ok) throw new Error('map_meta.json fehlt (' + r.status + ')'); return r.json(); });
   let st = null; try { st = await IDB.get(IDB_KEY); } catch (e) {}
-  if (st && st.meta && st.meta.created === meta.created) return st;
+  // ab 3.6: Sichtbarkeits-Datei (map_src.bin) – älterer Zwischenspeicher ohne sie wird einmal neu geladen
+  if (st && st.meta && st.meta.created === meta.created && (!meta.cams || st.src || st.srcMissing)) return st;
   $('refState').textContent = 'Lade Karte vom Server …'; $('prog').style.display = 'block';
   const files = ['map_desc.bin', 'map_xyz.bin', 'map_pts.bin', 'pano.jpg', 'edges.png']; let done = 0;
   const get = async f => { const r = await fetch(DATA_URL + f + '?v=' + encodeURIComponent(meta.created)); if (!r.ok) throw new Error(f + ' fehlt (' + r.status + ')');
     const b = await r.blob(); $('prog').value = ++done / files.length; return b; };
   const [d, x, p, pano, edges] = await Promise.all(files.map(get));
+  // optional: fehlt die Datei (ältere Karte), arbeitet der Abgleich wie bis 3.5 mit dem Sichtkegel
+  let src = null;
+  if (meta.cams) try { const r = await fetch(DATA_URL + 'map_src.bin?v=' + encodeURIComponent(meta.created));
+    if (r.ok) { const u = new Uint16Array(await r.arrayBuffer()); if (u.length === meta.n) src = u; } } catch (e) {}
   // Bilder als { buffer, type } statt Blob: Safari kann Blobs in IndexedDB nicht zuverlässig speichern
   const raw = async b => ({ buffer: await b.arrayBuffer(), type: b.type });
   const data = { meta, desc: new Uint8Array(await d.arrayBuffer()), xyz: new Float32Array(await x.arrayBuffer()), pts: await p.arrayBuffer(),
-    pano: await raw(pano), edges: await raw(edges) };
+    pano: await raw(pano), edges: await raw(edges), src, srcMissing: !src };
   if (data.desc.length !== meta.n * 32 || data.xyz.length !== meta.n * 3) throw new Error('Kartendateien passen nicht zusammen');
   try { await IDB.set(IDB_KEY, data); } catch (e) {}
   return data;
@@ -358,7 +384,8 @@ async function activateMap(data) {
   S.map = data; S.A = data.meta.A; S.marker = data.meta.marker;
   setupPoints(data.pts);
   S.panoTex = await texFromBlob(data.pano); S.edgeTex = await texFromBlob(data.edges);
-  S.workerMap = false; worker.postMessage({ type: 'map', n: data.meta.n, desc: data.desc, xyz: data.xyz });
+  S.workerMap = false; worker.postMessage({ type: 'map', n: data.meta.n, desc: data.desc, xyz: data.xyz,
+    src: data.src || null, cams: data.meta.cams || null, srcPano: data.meta.src_pano, marker: data.meta.marker || null });
   $('refState').textContent = `Karte bereit: ${data.meta.n.toLocaleString('de-DE')} Merkmale, ${ptsN.toLocaleString('de-DE')} Kartenpunkte.`;
   $('prog').style.display = 'none'; $('go').disabled = false;
 }
@@ -418,7 +445,11 @@ function dropPending() { for (const k in wWait) delete wWait[k]; S.busy = false;
 document.addEventListener('visibilitychange', () => {
   S.lastVisT = performance.now(); S.frameAfterVis = false;
   if (document.hidden) { sensorReset('Seite verdeckt'); dropPending(); }
-  else if (!cam.requestVideoFrameCallback) setTimeout(() => { if (!document.hidden) S.frameAfterVis = true; }, 500);
+  else {
+    // iOS Safari pausiert das <video> beim App-Wechsel und setzt es nicht immer selbst fort
+    if (S.camOn && cam.paused) cam.play().catch(() => {});
+    if (!cam.requestVideoFrameCallback) setTimeout(() => { if (!document.hidden) S.frameAfterVis = true; }, 500);
+  }
 });
 function sensorAt(t) {
   const h = S.hist; if (!h.length) return S.Rdev;
@@ -455,7 +486,7 @@ function vps(opts = {}) {
   const tcap = frameTime();
   const Rs = S.Rdev && S.hist.length ? sensorAt(tcap - S.lag) : null;
   const Rpred = currentRot(tcap);
-  const qw = 720, qh = Math.round(S.vh * qw / S.vw);
+  const qw = QW, qh = Math.round(S.vh * qw / S.vw);
   if (qc.width !== qw || qc.height !== qh) { qc.width = qw; qc.height = qh; }
   qx.drawImage(cam, 0, 0, qw, qh);
   const img = qx.getImageData(0, 0, qw, qh);
@@ -463,7 +494,7 @@ function vps(opts = {}) {
   let prior = null;
   if (S.pos && Rpred && performance.now() - S.lastFix < 6000 && S.focalNorm && !opts.calib) {
     const half = Math.atan(Math.hypot(0.5, 0.5 * qh / qw) / S.focalNorm) + 10 * DEG;
-    prior = { c: S.pos, fw: M.v(Rpred, [0,0,1]), half };
+    prior = { c: S.pos, fw: M.v(Rpred, [0,0,1]), half, vis: VIS_ON };
   }
   const id = ++qid;
   const sentT = S.busyT;
@@ -476,7 +507,7 @@ function vps(opts = {}) {
 }
 function solve(m, c) {
   const rec = { time: new Date().toISOString(), ok: false, pairs: m.pairs || 0, inliers: m.inliers || 0, reproj: m.reproj ?? NaN, errBefore: NaN, posJump: NaN,
-    rate: S.hist.length ? sensorRate(c.tcap - S.lag) : NaN, lag: S.lag, sensor: !!c.Rs, applied: S.apply, warmup: S.sinceReset < 2, subset: m.subset, ms: 0 };
+    rate: S.hist.length ? sensorRate(c.tcap - S.lag) : NaN, lag: S.lag, sensor: !!c.Rs, applied: S.apply, warmup: S.sinceReset < 2, subset: m.subset, subsetArt: m.subsetArt, ms: 0 };
   if (m.type === 'err') { rec.error = m.msg; S.last = rec; S.log.push(rec); return; }
   if (m.cal) { S.focalNorm = m.cal; S.fests = []; msg(`Bildwinkel grob: ${hfov().toFixed(1)}° – wird verfeinert`); }
   if (m.ok && m.fest && m.inliers >= 40 && m.reproj <= 3) {
@@ -652,7 +683,7 @@ function drawHud(R, c) {
   const f2 = v => isFinite(v) ? v.toFixed(2) : '–';
   const lines = [
     R && c ? `Geortet · Abgleich vor ${ago}` : 'Suche Position … auf Fassaden richten',
-    `Punkte: ${L.inliers ?? 0} passend von ${L.pairs ?? 0}${L.subset ? ` (Karte ${L.subset})` : ''} · ${L.ms ? L.ms.toFixed(0) + ' ms' : ''}${L.reject ? ' · verworfen' : ''}${L.weak ? ' · schwach' : ''}${S.nfeat > 1000 ? ' · 2000 Merkmale' : ''}`,
+    `Punkte: ${L.inliers ?? 0} passend von ${L.pairs ?? 0}${L.subset ? ` (Karte ${L.subset}${L.subsetArt === 2 ? ', Sicht' : ''})` : ''} · ${L.ms ? L.ms.toFixed(0) + ' ms' : ''}${L.reject ? ' · verworfen' : ''}${L.weak ? ' · schwach' : ''}${S.nfeat > 1000 ? ' · 2000 Merkmale' : ''}`,
   ];
   if (c) lines.push(`Position: x ${c[0].toFixed(1)} · z ${c[2].toFixed(1)} · Höhe ${c[1].toFixed(2)} m · zur Markierung ${Math.hypot(c[0] - S.marker[0], c[2] - S.marker[2]).toFixed(1)} m`);
   lines.push(`Fehler vor Korrektur: ${f2(L.errBefore)}° · Rückprojektion: ${f2(L.reproj)} px · Positionssprung: ${f2(L.posJump)} m`);
@@ -678,18 +709,20 @@ toggleBtn('bCorr', 'apply', ['Korrektur an', 'Korrektur aus']);
 $('bOverlay').onclick = () => { const order = ['points', 'edges', 'pano', 'off'], names = { points: 'Kartenpunkte', edges: 'Kanten (nur Standpunkt)', pano: 'Panorama (nur Standpunkt)', off: 'Überlagerung aus' };
   S.overlay = order[(order.indexOf(S.overlay) + 1) % order.length]; $('bOverlay').textContent = names[S.overlay]; $('bOverlay').className = S.overlay === 'off' ? 'off' : 'on'; };
 $('opacity').oninput = e => S.opacity = +e.target.value;
-$('bNow').onclick = () => { S.busy = false; vps({ force: true, notify: true }); };
-$('bCal').onclick = () => { S.busy = false; S.fests = []; vps({ calib: true, force: true, notify: true }); msg('Bildwinkel wird bestimmt … auf Fassaden richten', 2000); };
+$('bNow').onclick = () => { dropPending(); vps({ force: true, notify: true }); };
+$('bCal').onclick = () => { dropPending(); S.fests = []; vps({ calib: true, force: true, notify: true }); msg('Bildwinkel wird bestimmt … auf Fassaden richten', 2000); };
 $('bHide').onclick = () => { $('bar').style.display = 'none'; $('menuBtn').style.display = 'block'; };
 $('menuBtn').onclick = () => { $('bar').style.display = 'flex'; $('menuBtn').style.display = 'none'; };
 function download(name, text, type) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
-const CSV_COLS = ['time','ok','pairs','inliers','reproj','px','py','pz','distMarker','posJump','errBefore','rate','lag','yaw','pitch','focalNorm','sensor','applied','warmup','snap','subset','ms','reject','fest','posHeld','posSnap','weak','nfeat','version','cvUrl','hamMed','dtPos'];
+const CSV_COLS = ['time','ok','pairs','inliers','reproj','px','py','pz','distMarker','posJump','errBefore','rate','lag','yaw','pitch','focalNorm','sensor','applied','warmup','snap','subset','ms','reject','fest','posHeld','posSnap','weak','nfeat','version','cvUrl','hamMed','dtPos','yHeld','subsetArt'];
 function csvOf(log) { return [CSV_COLS.join(';')].concat(log.map(r => CSV_COLS.map(k => { const v = r[k]; return typeof v === 'number' ? (isFinite(v) ? v.toFixed(3).replace('.', ',') : '') : (v ?? ''); }).join(';'))).join('\n'); }
 function csvName(log) { const t = (log[0] && log[0].time) || new Date().toISOString(); return `vps3-protokoll-${t.slice(0,19).replace(/:/g,'-')}.csv`; }
 $('bCsv').onclick = () => download(csvName(S.log), csvOf(S.log), 'text/csv');
 // Protokoll laufend im Browser sichern (übersteht Absturz, leeren Akku, Neuladen); beim Start wird das alte zum "letzten Protokoll"
 // je Seitenpfad getrennt, damit /vps/ und /vps/pr-N/ sich nicht gegenseitig überschreiben
-const LOG_KEY = 'vps3_log_aktuell:' + location.pathname, PREV_KEY = 'vps3_log_letztes:' + location.pathname;
+// /vps/ und /vps/index.html teilen sich dasselbe Protokoll
+const LOG_PATH = location.pathname.replace(/index\.html$/, '');
+const LOG_KEY = 'vps3_log_aktuell:' + LOG_PATH, PREV_KEY = 'vps3_log_letztes:' + LOG_PATH;
 let saveT = 0;
 function saveLog(force) { if (!force && performance.now() - saveT < 3000) return; saveT = performance.now();
   try { localStorage.setItem(LOG_KEY, JSON.stringify(S.log.slice(-3000))); } catch (e) { } }
