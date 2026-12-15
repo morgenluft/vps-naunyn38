@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<title>VPS-Test 3.4 Naunynstraße 38</title>
+<title>VPS-Test 3.5 Naunynstraße 38</title>
 <style>
   html,body{margin:0;height:100%;background:#000;color:#fff;font:14px/1.35 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden;touch-action:none}
   #gl,#hud{position:fixed;inset:0;width:100%;height:100%}
@@ -35,7 +35,7 @@
 <div id="msg"></div>
 
 <div class="panel" id="start">
-  <h1>VPS-Test 3.4 · Naunynstraße 38</h1>
+  <h1>VPS-Test 3.5 · Naunynstraße 38</h1>
   <p>Bestimmt Blickrichtung <b>und Position</b> aus dem Kamerabild, gegen die 3D-Karte des Platzes. Überlagerung: Kartenpunkte, Kanten, Messpunkte, Gradring, Lageplan.</p>
   <div class="step">
     <b>1. Karte</b>
@@ -75,6 +75,7 @@ const Q = new URLSearchParams(location.search);
 const CV_URLS = (Q.get('cv') ? [Q.get('cv')] : []).concat(['./opencv.js', '../opencv.js', 'https://cdn.jsdelivr.net/npm/@techstark/opencv-js@4.10.0-release.1/dist/opencv.js', 'https://docs.opencv.org/4.10.0/opencv.js']);
 let CV_URL = CV_URLS[0];
 const DATA_URL = Q.get('data') || '/vps-daten/';
+const VERSION = '3.5';
 const VPS_INTERVAL = 1200;
 const DEG = Math.PI / 180;
 const IDB_KEY = 'naunyn38-karte-v3';
@@ -115,6 +116,9 @@ const S = {
   Rfix: null, pos: null,     // letzte Ortung: Drehung Kamera->lokal, Position (m)
   lastPosT: 0,               // Zeitpunkt der letzten tatsächlichen Änderung von S.pos
   newFrame: false,           // neues Kamerabild seit dem letzten Hochladen der Textur
+  lastVisT: 0,               // Zeitpunkt des letzten Wechsels sichtbar/verdeckt (App-Wechsel, Sperre)
+  frameAfterVis: true,       // seit diesem Wechsel ist ein echtes neues Kamerabild eingetroffen
+  candY: null,               // unbestätigter Höhensprung (wartet auf Bestätigung)
   lastFix: 0, fixCount: 0, sinceReset: 0, fixes: [], needSnap: true,
   apply: true, overlay: 'points', opacity: 0.85, showPins: true, showRing: true, showMap: true, showHud: true,
   last: {}, log: [], busy: false, nfeat: 1000,
@@ -158,7 +162,7 @@ self.onmessage = async (e) => {
     } else if (m.type === 'q') {
       const t0 = performance.now();
       const idx = subset(m.prior);
-      const obj = [], img = []; let pairs = 0;
+      const obj = [], img = [], hams = []; let pairs = 0;
       let im = null, g = null, kp = null, de = null, none = null, Dm = null, own = false;
       try {
         im = cv.matFromImageData(m.img); g = new cv.Mat(); cv.cvtColor(im, g, cv.COLOR_RGBA2GRAY);
@@ -184,7 +188,7 @@ self.onmessage = async (e) => {
                 // kein räumlich verschiedener Nachbar unter den 6: alle Kandidaten zeigen auf dieselbe Stelle -> eindeutig
                 if (b && !(a.distance < 0.8 * b.distance)) continue;
                 const p = kp.get(a.queryIdx).pt;
-                obj.push(X[ja*3], X[ja*3+1], X[ja*3+2]); img.push(p.x, p.y); pairs++;
+                obj.push(X[ja*3], X[ja*3+1], X[ja*3+2]); img.push(p.x, p.y); hams.push(a.distance); pairs++;
               } finally { mv.delete(); }
             }
           } finally { mm.delete(); }
@@ -202,7 +206,8 @@ self.onmessage = async (e) => {
         for (let s = 0.95; s <= 1.051; s += 0.01) { const r = pnp(obj, img, pairs, best.fn*s*W, W, H, 300, 3.0); if (r.ok && r.n > fine.n) fine = { n: r.n, fn: best.fn*s }; }
         if (fine.n >= 25) { fn = fine.fn; cal = fn; }
       }
-      let out = { type: 'res', id: m.id, pairs, ok: false, ms: 0, fn, cal };
+      hams.sort((x, y) => x - y);
+      let out = { type: 'res', id: m.id, pairs, ok: false, ms: 0, fn, cal, hamMed: hams.length ? hams[hams.length >> 1] : NaN };
       if (pairs >= 15 && fn) {
         const r = pnp(obj, img, pairs, fn*W, W, H, 400, 4.0);
         if (r.ok) {
@@ -371,7 +376,7 @@ async function startCam() {
   S.camOn = true; checkSize();
   if (cam.requestVideoFrameCallback) {
     // Nur echte Aufnahmezeit (captureTime) gilt als "Bildzeit vom Browser"; receiveTime ist kein Ersatz dafür
-    const cb = (now, meta) => { S.newFrame = true;
+    const cb = (now, meta) => { S.newFrame = true; if (!document.hidden && now > S.lastVisT) S.frameAfterVis = true;
       const hasCap = typeof meta.captureTime === 'number' && meta.captureTime > 0;
       const t = hasCap ? meta.captureTime : meta.receiveTime;
       if (t > 0 && Math.abs(t - performance.now()) < 5000) { S.frameT = t; if (hasCap && !S.capT) { S.capT = true; S.lag = 30; } }
@@ -407,7 +412,14 @@ async function startSensor() {
 }
 // Nach Pausen (Seite verdeckt, Benachrichtigungen, Bildschirmaufnahme gestartet) springt der Sensor oft: Ausrichtung neu setzen
 function sensorReset(why) { S.needSnap = true; S.fixes = []; S.sinceReset = 0; S.lastReset = why; }
-document.addEventListener('visibilitychange', () => { if (document.hidden) sensorReset('Seite verdeckt'); });
+// App-Wechsel / Bildschirmsperre: Bilder und Worker-Ergebnisse von vor dem Wechsel sind veraltet.
+// Nach der Rückkehr erst wieder abgleichen, wenn ein echtes neues Kamerabild eingetroffen ist.
+function dropPending() { for (const k in wWait) delete wWait[k]; S.busy = false; }
+document.addEventListener('visibilitychange', () => {
+  S.lastVisT = performance.now(); S.frameAfterVis = false;
+  if (document.hidden) { sensorReset('Seite verdeckt'); dropPending(); }
+  else if (!cam.requestVideoFrameCallback) setTimeout(() => { if (!document.hidden) S.frameAfterVis = true; }, 500);
+});
 function sensorAt(t) {
   const h = S.hist; if (!h.length) return S.Rdev;
   if (t <= h[0].t) return h[0].R; if (t >= h[h.length-1].t) return h[h.length-1].R;
@@ -437,7 +449,7 @@ function estimateLag() {
 const qc = document.createElement('canvas'); const qx = qc.getContext('2d', { willReadFrequently: true });
 let qid = 0;
 function vps(opts = {}) {
-  if (!S.camOn || !S.workerMap || S.busy || cam.readyState < 2) return;
+  if (!S.camOn || !S.workerMap || S.busy || cam.readyState < 2 || document.hidden || !S.frameAfterVis) return;
   checkSize();
   S.busy = true; S.busyT = performance.now();
   const tcap = frameTime();
@@ -454,7 +466,12 @@ function vps(opts = {}) {
     prior = { c: S.pos, fw: M.v(Rpred, [0,0,1]), half };
   }
   const id = ++qid;
-  wWait[id] = m => { try { solve(m, { opts, Rs, Rpred, tcap, qw, qh, t0: S.busyT }); } finally { S.busy = false; } };
+  const sentT = S.busyT;
+  wWait[id] = m => { try {
+      // Bild stammt von vor einem App-Wechsel: Ergebnis verwerfen (verhindert 0-Inlier-Salven und Leichen nach Pausen)
+      if (tcap < S.lastVisT || sentT < S.lastVisT) { S.staleDrops = (S.staleDrops || 0) + 1; return; }
+      solve(m, { opts, Rs, Rpred, tcap, qw, qh, t0: sentT });
+    } finally { if (S.busyT === sentT) S.busy = false; } };
   worker.postMessage({ type: 'q', id, img, fn: S.focalNorm, calib: !!opts.calib || !S.focalNorm, festim: S.fests.length < 25 || S.fixCount % 4 === 0, nfeat: S.nfeat, prior }, [img.data.buffer]);
 }
 function solve(m, c) {
@@ -487,13 +504,26 @@ function solve(m, c) {
       // Position: kleine Sprünge glätten, große übernehmen, wenn sie zur Gehgeschwindigkeit passen,
       // bestätigt werden oder die Position zu lange (S.lastPosT) unverändert festgehalten wurde
       const now = performance.now();
-      if (!S.pos || now - S.lastFix > 6000) { S.pos = pos; S.lastPosT = now; }
-      else if (rec.posJump < 1.0) { S.pos = S.pos.map((v, i) => v + (weak ? 0.2 : 0.35) * (pos[i] - v)); S.lastPosT = now; }
-      else {
-        const dtPos = (now - (S.lastPosT || 0)) / 1000;
-        const speedOk = m.inliers >= 25 && m.reproj <= 2.5 && rec.posJump / Math.max(0.4, dtPos) <= 2.2;
+      const dtPosRaw = S.pos ? (now - (S.lastPosT || 0)) / 1000 : NaN; rec.dtPos = dtPosRaw;
+      // Höhe (y) weich: Augenhöhe ändert sich beim Gehen kaum. Sprünge |dy| > 0,35 m nur, wenn der nächste Abgleich
+      // sie bestätigt (innerhalb 0,2 m) oder nach > 6 s ohne Positionsänderung; sonst y stark glätten (0,12).
+      const newY = (yRate) => {
+        const dy = pos[1] - S.pos[1];
+        if (Math.abs(dy) <= 0.35) { S.candY = null; return S.pos[1] + yRate * dy; }
+        if (dtPosRaw > 6 || (S.candY !== null && Math.abs(pos[1] - S.candY) < 0.2)) { S.candY = null; return pos[1]; }
+        S.candY = pos[1]; rec.yHeld = true; return S.pos[1];
+      };
+      if (!S.pos || now - S.lastFix > 6000) { S.pos = pos; S.lastPosT = now; S.candY = null; }
+      else if (rec.posJump < 1.0) {
+        const r = weak ? 0.2 : 0.35;
+        S.pos = [S.pos[0] + r * (pos[0] - S.pos[0]), newY(0.12), S.pos[2] + r * (pos[2] - S.pos[2])]; S.lastPosT = now;
+      } else {
+        // Sprung >= 1 m: Gehgeschwindigkeit mit gedeckelter Zeit (max. 3 s), viele Inlier, Drehung passt zum Sensor
+        const dtPos = Math.min(3, dtPosRaw);
+        const sensorOk = !isFinite(rec.errBefore) || rec.errBefore < 5;
+        const speedOk = m.inliers >= 40 && m.reproj <= 2.5 && sensorOk && rec.posJump / Math.max(0.4, dtPos) <= 2.2;
         const candOk = S.cand && len(sub(pos, S.cand)) < 1.2;
-        if (dtPos > 6 || speedOk || candOk) { S.pos = pos; S.lastPosT = now; rec.posSnap = true; }
+        if (dtPosRaw > 6 || speedOk || candOk) { S.pos = [pos[0], newY(1), pos[2]]; S.lastPosT = now; rec.posSnap = true; }
         else rec.posHeld = true;
       }
       S.cand = rec.posHeld ? pos : null;
@@ -508,7 +538,7 @@ function solve(m, c) {
       const [y, p] = M.yp(Rc2l); rec.yaw = y; rec.pitch = p;
     } else rec.reject = `unplausibel (${m.inliers} Punkte, ${(+m.reproj).toFixed(1)} px, Höhe ${pos[1].toFixed(1)} m)`;
   }
-  rec.fest = m.fest; rec.nfeat = S.nfeat;
+  rec.fest = m.fest; rec.nfeat = S.nfeat; rec.hamMed = m.hamMed; rec.version = VERSION; rec.cvUrl = CV_URL;
   if (m.type !== 'err') { if ((m.pairs || 0) < 50) S.nfeat = 2000; else if (m.pairs > 120) S.nfeat = 1000; }
   rec.ms = performance.now() - c.t0; rec.focalNorm = S.focalNorm; rec.lag = S.lag; S.last = rec; S.log.push(rec); saveLog();
   if (c.opts.notify) msg(rec.ok ? `Geortet: ${rec.inliers} Punkte, ${rec.reproj.toFixed(1)} px Abweichung` : 'Keine sichere Ortung – auf Fassaden richten und nochmal');
@@ -558,7 +588,7 @@ function frame() {
   if (S.showMap) drawMap(R, c, vp);
   if (S.showHud) drawHud(R, c);
   // automatischer Abgleich; hängt der Thread (z. B. Seite pausiert), nach 8 s freigeben
-  if (S.busy && performance.now() - S.busyT > 8000) S.busy = false;
+  if (S.busy && performance.now() - S.busyT > 8000) dropPending();   // hängende Anfrage: Antwort später ignorieren
   if (performance.now() - (S.lastTry || 0) > (S.fixCount ? VPS_INTERVAL : 500)) { S.lastTry = performance.now(); vps(); }
 }
 function drawRing(R, c, vp) {
@@ -653,12 +683,13 @@ $('bCal').onclick = () => { S.busy = false; S.fests = []; vps({ calib: true, for
 $('bHide').onclick = () => { $('bar').style.display = 'none'; $('menuBtn').style.display = 'block'; };
 $('menuBtn').onclick = () => { $('bar').style.display = 'flex'; $('menuBtn').style.display = 'none'; };
 function download(name, text, type) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
-const CSV_COLS = ['time','ok','pairs','inliers','reproj','px','py','pz','distMarker','posJump','errBefore','rate','lag','yaw','pitch','focalNorm','sensor','applied','warmup','snap','subset','ms','reject','fest','posHeld','posSnap','weak','nfeat'];
+const CSV_COLS = ['time','ok','pairs','inliers','reproj','px','py','pz','distMarker','posJump','errBefore','rate','lag','yaw','pitch','focalNorm','sensor','applied','warmup','snap','subset','ms','reject','fest','posHeld','posSnap','weak','nfeat','version','cvUrl','hamMed','dtPos'];
 function csvOf(log) { return [CSV_COLS.join(';')].concat(log.map(r => CSV_COLS.map(k => { const v = r[k]; return typeof v === 'number' ? (isFinite(v) ? v.toFixed(3).replace('.', ',') : '') : (v ?? ''); }).join(';'))).join('\n'); }
 function csvName(log) { const t = (log[0] && log[0].time) || new Date().toISOString(); return `vps3-protokoll-${t.slice(0,19).replace(/:/g,'-')}.csv`; }
 $('bCsv').onclick = () => download(csvName(S.log), csvOf(S.log), 'text/csv');
 // Protokoll laufend im Browser sichern (übersteht Absturz, leeren Akku, Neuladen); beim Start wird das alte zum "letzten Protokoll"
-const LOG_KEY = 'vps3_log_aktuell', PREV_KEY = 'vps3_log_letztes';
+// je Seitenpfad getrennt, damit /vps/ und /vps/pr-N/ sich nicht gegenseitig überschreiben
+const LOG_KEY = 'vps3_log_aktuell:' + location.pathname, PREV_KEY = 'vps3_log_letztes:' + location.pathname;
 let saveT = 0;
 function saveLog(force) { if (!force && performance.now() - saveT < 3000) return; saveT = performance.now();
   try { localStorage.setItem(LOG_KEY, JSON.stringify(S.log.slice(-3000))); } catch (e) { } }
