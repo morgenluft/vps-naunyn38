@@ -60,7 +60,8 @@ R   = C · R_s(t - lag)         # Kamera → lokal
 
 | Datei | Format |
 |---|---|
-| `map_meta.json` | `n` (Zahl der Merkmale), `npts`, `created` (Versionskennung für den Browser-Cache), `marker` [x, y, z], `A` (9 Werte, Panorama → lokal), `pins` [{name, x, y, z, dist}], `walk` [[x, y, z], …] (Rundgang, jeder 2. Punkt), `note`, `scale_note` |
+| `map_meta.json` | `n` (Zahl der Merkmale), `npts`, `created` (Versionskennung für den Browser-Cache), `marker` [x, y, z], `A` (9 Werte, Panorama → lokal), `pins` [{name, x, y, z, dist}], `walk` [[x, y, z], …] (Rundgang, jeder 2. Punkt), `note`, `scale_note`; ab v3.6 zusätzlich `cams` [[x, y, z, fx, fy, fz], …] (Mitte und Blickrichtung der Rundgang-Kameras, lokaler Rahmen, Einheitsvektor) und `src_pano` (65535) |
+| `map_src.bin` | ab v3.6, optional: n × uint16 little-endian, je Merkmal die Nummer der Aufnahme-Kamera in `cams`; `src_pano` (65535) = Panorama-Merkmal, gesehen vom Standpunkt der Markierung. Erzeugt mit `pipeline/karte/export_sichtbarkeit.py`. Fehlt die Datei, prüft die Seite wie bis v3.5 nur den Sichtkegel. |
 | `map_desc.bin` | n × 32 Byte, ORB-Deskriptoren (uint8), Reihenfolge wie `map_xyz.bin` |
 | `map_xyz.bin` | n × 3 float32 little-endian, 3D-Lage jedes Merkmals im lokalen Rahmen (m) |
 | `map_pts.bin` | Punkte für die Überlagerung und den Lageplan, je 10 Byte: int16 x, y, z in **cm**, dazu uint8 r, g, b und 1 Byte Füllung; 33.285 Punkte |
