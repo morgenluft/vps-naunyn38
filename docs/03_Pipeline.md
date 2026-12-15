@@ -99,6 +99,8 @@ Python-Tests (im Arbeitsordner `arbeit/karte`):
   - Stand 11.12.: 65 von 73, Position (0; 1,54; 0,01), Median 0,09 m.
 - `python pipeline/tests/test_bildwinkel_schaetzung.py --karte daten/karte --bilder daten/bilder/rundgang_2fps`
   - Prüft die Schätzung der Brennweite über den kleinsten Rückprojektionsfehler.
+- `python pipeline/tests/karten_vergleich.py --arbeit arbeit/karte --karte bisher=daten/server_vps-daten --karte neu=<ordner>`
+  - Vergleicht Karten auf den Rundgang- und Markierungs-Testbildern, klar und gestört, mit klassischem oder räumlichem Ratio-Test. Ausgabe als Markdown-Tabelle für den Pull Request.
 
 Browser-Tests (von überall; legen einen temporären Server mit `web/` und `daten/server_vps-daten/` an):
 ```
