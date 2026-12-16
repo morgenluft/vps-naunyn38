@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no,viewport-fit=cover">
-<title>VPS-Test 3.6 Naunynstraße 38</title>
+<title>VPS-Test 3.7 Naunynstraße 38</title>
 <style>
   html,body{margin:0;height:100%;background:#000;color:#fff;font:14px/1.35 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;overflow:hidden;touch-action:none}
   #gl,#hud{position:fixed;inset:0;width:100%;height:100%}
@@ -35,7 +35,7 @@
 <div id="msg"></div>
 
 <div class="panel" id="start">
-  <h1>VPS-Test 3.6 · Naunynstraße 38</h1>
+  <h1>VPS-Test 3.7 · Naunynstraße 38</h1>
   <p>Bestimmt Blickrichtung <b>und Position</b> aus dem Kamerabild, gegen die 3D-Karte des Platzes. Überlagerung: Kartenpunkte, Kanten, Messpunkte, Gradring, Lageplan.</p>
   <div class="step">
     <b>1. Karte</b>
@@ -76,9 +76,13 @@ const CV_URLS = (Q.get('cv') ? [Q.get('cv')] : []).concat(['./opencv.js', '../op
 let CV_URL = CV_URLS[0];
 const DATA_URL = Q.get('data') || '/vps-daten/';
 // Vergleichsschalter für Tests: ?vis=0 schaltet den Sichtbarkeits-Filter ab, ?qw=540 verkleinert das Abfragebild
+// ?gyro=0: kein direktes Gyroskop (devicemotion), nur deviceorientation wie bis 3.6
+const GYRO_ON = Q.get('gyro') !== '0';
 const VIS_ON = Q.get('vis') !== '0', QW = Math.max(320, Math.min(1280, +Q.get('qw') || 720));
-const VERSION = '3.6';
-const VPS_INTERVAL = 1200;
+const VERSION = '3.7';
+// Abgleich-Takt (ms): Suche ohne Ortung, normal, schnell (Sichtbarkeits-Filter griff und der letzte Abgleich war flott)
+const VPS_INT_SEARCH = 400, VPS_INT = 900, VPS_INT_FAST = 500;
+const DRAW_TAU = 0.16;   // s: Zeitkonstante, mit der die Anzeige dem Zielzustand folgt
 const DEG = Math.PI / 180;
 const IDB_KEY = 'naunyn38-karte-v3';
 
@@ -88,6 +92,9 @@ const M = {
   T(a) { return [a[0],a[3],a[6],a[1],a[4],a[7],a[2],a[5],a[8]]; },
   v(a, x) { return [a[0]*x[0]+a[1]*x[1]+a[2]*x[2], a[3]*x[0]+a[4]*x[1]+a[5]*x[2], a[6]*x[0]+a[7]*x[1]+a[8]*x[2]]; },
   I: [1,0,0,0,1,0,0,0,1],
+  // Drehung um den Vektor w (rad): Achse w/|w|, Winkel |w|
+  rotv(w) { const th = Math.hypot(w[0], w[1], w[2]); if (th < 1e-12) return M.I.slice();
+    const s = Math.sin(th/2) / th; return M.fromQ([Math.cos(th/2), w[0]*s, w[1]*s, w[2]*s]); },
   angle(a, b) { const r = M.mul(a, M.T(b)); const c = Math.max(-1, Math.min(1, (r[0]+r[4]+r[8]-1)/2)); return Math.acos(c) / DEG; },
   toQ(m) { const t = m[0]+m[4]+m[8]; let w,x,y,z;
     if (t > 0) { const s = Math.sqrt(t+1)*2; w = s/4; x = (m[7]-m[5])/s; y = (m[2]-m[6])/s; z = (m[3]-m[1])/s; }
@@ -114,7 +121,11 @@ const S = {
   focalNorm: null, focalKey: '',
   sensor: false, Rdev: null, lastSensorT: 0, hist: [],
   lag: 60, lagCost: NaN, lagN: 0, frameT: null, capT: false,
-  C: null,                   // Sensorwelt -> lokale Welt
+  C: null,                   // Sensorwelt -> lokale Welt (Zielzustand)
+  Cdraw: null, posDraw: null, RfixDraw: null, drawSnap: true, // angezeigter Zustand, folgt dem Ziel weich (60 fps)
+  lastFrameT: 0, fps: NaN,
+  gyro: false, Rg: null, Ro: null, gT: 0, lastGyroT: 0, lagLoadedKey: '', // direktes Gyroskop
+  festDone: false,           // Bildwinkel stabil: keine Schätzung mehr bis "Bildwinkel neu" / neue Auflösung
   Rfix: null, pos: null,     // letzte Ortung: Drehung Kamera->lokal, Position (m)
   lastPosT: 0,               // Zeitpunkt der letzten tatsächlichen Änderung von S.pos
   newFrame: false,           // neues Kamerabild seit dem letzten Hochladen der Textur
@@ -158,12 +169,14 @@ function subset(prior) {
   return kegel.length > MIN_SUB ? { idx: kegel, art: 1 } : { idx: null, art: 0 };
 }
 function pnp(obj, img, n, fpx, w, h, iters, thr) {
-  const O = cv.matFromArray(n, 3, cv.CV_64F, obj), I = cv.matFromArray(n, 2, cv.CV_64F, img);
-  const K = cv.matFromArray(3, 3, cv.CV_64F, [fpx,0,w/2, 0,fpx,h/2, 0,0,1]), dist = cv.Mat.zeros(4, 1, cv.CV_64F);
-  const rv = new cv.Mat(), tv = new cv.Mat(), inl = new cv.Mat();
-  let ok = false; try { ok = cv.solvePnPRansac(O, I, K, dist, rv, tv, false, iters, thr, 0.99, inl, cv.SOLVEPNP_EPNP); } catch (e) { ok = false; }
-  const res = { ok: ok && inl.rows >= 6, n: inl.rows, rv: Array.from(rv.data64F || []), tv: Array.from(tv.data64F || []), inl: Array.from(inl.data32S || []) };
-  [O, I, K, dist, rv, tv, inl].forEach(m => m.delete()); return res;
+  let O = null, I = null, K = null, dist = null, rv = null, tv = null, inl = null;
+  try {
+    O = cv.matFromArray(n, 3, cv.CV_64F, obj); I = cv.matFromArray(n, 2, cv.CV_64F, img);
+    K = cv.matFromArray(3, 3, cv.CV_64F, [fpx,0,w/2, 0,fpx,h/2, 0,0,1]); dist = cv.Mat.zeros(4, 1, cv.CV_64F);
+    rv = new cv.Mat(); tv = new cv.Mat(); inl = new cv.Mat();
+    let ok = false; try { ok = cv.solvePnPRansac(O, I, K, dist, rv, tv, false, iters, thr, 0.99, inl, cv.SOLVEPNP_EPNP); } catch (e) { ok = false; }
+    return { ok: ok && inl.rows >= 6, n: inl.rows, rv: Array.from(rv.data64F || []), tv: Array.from(tv.data64F || []), inl: Array.from(inl.data32S || []) };
+  } finally { [O, I, K, dist, rv, tv, inl].forEach(m => { if (m) m.delete(); }); }
 }
 self.onmessage = async (e) => {
   const m = e.data;
@@ -234,35 +247,41 @@ self.onmessage = async (e) => {
         if (r.ok) {
           // Verfeinern auf den passenden Punkten
           const O = [], I = []; for (const k of r.inl) { O.push(obj[k*3], obj[k*3+1], obj[k*3+2]); I.push(img[k*2], img[k*2+1]); }
-          const Om = cv.matFromArray(r.n, 3, cv.CV_64F, O), Im = cv.matFromArray(r.n, 2, cv.CV_64F, I);
-          const K = cv.matFromArray(3, 3, cv.CV_64F, [fn*W,0,W/2, 0,fn*W,H/2, 0,0,1]), dist = cv.Mat.zeros(4, 1, cv.CV_64F);
-          const rv = cv.matFromArray(3, 1, cv.CV_64F, r.rv), tv = cv.matFromArray(3, 1, cv.CV_64F, r.tv);
-          try { cv.solvePnP(Om, Im, K, dist, rv, tv, true, cv.SOLVEPNP_ITERATIVE); } catch (e) {}
-          const Rm = new cv.Mat(); cv.Rodrigues(rv, Rm); const R = Array.from(Rm.data64F), t = Array.from(tv.data64F);
-          // Rückprojektionsfehler
-          const errs = [];
-          for (let k = 0; k < r.n; k++) { const x = O[k*3], y = O[k*3+1], z = O[k*3+2];
-            const xc = R[0]*x+R[1]*y+R[2]*z+t[0], yc = R[3]*x+R[4]*y+R[5]*z+t[1], zc = R[6]*x+R[7]*y+R[8]*z+t[2];
-            if (zc > 0) errs.push(Math.hypot(fn*W*xc/zc + W/2 - I[k*2], fn*W*yc/zc + H/2 - I[k*2+1])); }
-          errs.sort((a, b) => a - b);
-          out = { ...out, ok: true, R, t, inliers: r.n, reproj: errs.length ? errs[errs.length >> 1] : 99 };
-          // Bildwinkel-Schätzung: Brennweite mit dem kleinsten (begrenzten) Rückprojektionsfehler auf den passenden Punkten
-          if (m.festim && r.n >= 40) {
-            let best = { e: 1e9, f: fn };
-            for (let sc = 0.88; sc <= 1.121; sc += 0.01) {
-              const f = fn * sc, Kf = cv.matFromArray(3, 3, cv.CV_64F, [f*W,0,W/2, 0,f*W,H/2, 0,0,1]);
-              const rv2 = cv.matFromArray(3, 1, cv.CV_64F, Array.from(rv.data64F)), tv2 = cv.matFromArray(3, 1, cv.CV_64F, t);
-              try { cv.solvePnP(Om, Im, Kf, dist, rv2, tv2, true, cv.SOLVEPNP_ITERATIVE); } catch (e) {}
-              const Rf = new cv.Mat(); cv.Rodrigues(rv2, Rf); const A = Rf.data64F, b = tv2.data64F; let e2 = 0;
-              for (let k = 0; k < r.n; k++) { const x = O[k*3], y = O[k*3+1], z = O[k*3+2];
-                const xc = A[0]*x+A[1]*y+A[2]*z+b[0], yc = A[3]*x+A[4]*y+A[5]*z+b[1], zc = A[6]*x+A[7]*y+A[8]*z+b[2];
-                const d = zc > 0 ? Math.min(4, Math.hypot(f*W*xc/zc + W/2 - I[k*2], f*W*yc/zc + H/2 - I[k*2+1])) : 4; e2 += d*d; }
-              if (e2 < best.e) best = { e: e2, f };
-              [Kf, rv2, tv2, Rf].forEach(mm => mm.delete());
+          // WASM-Speicher: jedes Mat in finally freigeben, auch wenn solvePnP/Rodrigues eine Ausnahme wirft
+          let Om = null, Im = null, K = null, dist = null, rv = null, tv = null, Rm = null;
+          try {
+            Om = cv.matFromArray(r.n, 3, cv.CV_64F, O); Im = cv.matFromArray(r.n, 2, cv.CV_64F, I);
+            K = cv.matFromArray(3, 3, cv.CV_64F, [fn*W,0,W/2, 0,fn*W,H/2, 0,0,1]); dist = cv.Mat.zeros(4, 1, cv.CV_64F);
+            rv = cv.matFromArray(3, 1, cv.CV_64F, r.rv); tv = cv.matFromArray(3, 1, cv.CV_64F, r.tv);
+            try { cv.solvePnP(Om, Im, K, dist, rv, tv, true, cv.SOLVEPNP_ITERATIVE); } catch (e) {}
+            Rm = new cv.Mat(); cv.Rodrigues(rv, Rm); const R = Array.from(Rm.data64F), t = Array.from(tv.data64F);
+            // Rückprojektionsfehler
+            const errs = [];
+            for (let k = 0; k < r.n; k++) { const x = O[k*3], y = O[k*3+1], z = O[k*3+2];
+              const xc = R[0]*x+R[1]*y+R[2]*z+t[0], yc = R[3]*x+R[4]*y+R[5]*z+t[1], zc = R[6]*x+R[7]*y+R[8]*z+t[2];
+              if (zc > 0) errs.push(Math.hypot(fn*W*xc/zc + W/2 - I[k*2], fn*W*yc/zc + H/2 - I[k*2+1])); }
+            errs.sort((a, b) => a - b);
+            out = { ...out, ok: true, R, t, inliers: r.n, reproj: errs.length ? errs[errs.length >> 1] : 99 };
+            // Bildwinkel-Schätzung: Brennweite mit dem kleinsten (begrenzten) Rückprojektionsfehler auf den passenden Punkten
+            if (m.festim && r.n >= 40) {
+              let best = { e: 1e9, f: fn };
+              const rv0 = Array.from(rv.data64F);
+              for (let sc = 0.88; sc <= 1.121; sc += 0.01) {
+                const f = fn * sc; let Kf = null, rv2 = null, tv2 = null, Rf = null;
+                try {
+                  Kf = cv.matFromArray(3, 3, cv.CV_64F, [f*W,0,W/2, 0,f*W,H/2, 0,0,1]);
+                  rv2 = cv.matFromArray(3, 1, cv.CV_64F, rv0); tv2 = cv.matFromArray(3, 1, cv.CV_64F, t);
+                  try { cv.solvePnP(Om, Im, Kf, dist, rv2, tv2, true, cv.SOLVEPNP_ITERATIVE); } catch (e) {}
+                  Rf = new cv.Mat(); cv.Rodrigues(rv2, Rf); const A = Rf.data64F, bb = tv2.data64F; let e2 = 0;
+                  for (let k = 0; k < r.n; k++) { const x = O[k*3], y = O[k*3+1], z = O[k*3+2];
+                    const xc = A[0]*x+A[1]*y+A[2]*z+bb[0], yc = A[3]*x+A[4]*y+A[5]*z+bb[1], zc = A[6]*x+A[7]*y+A[8]*z+bb[2];
+                    const d = zc > 0 ? Math.min(4, Math.hypot(f*W*xc/zc + W/2 - I[k*2], f*W*yc/zc + H/2 - I[k*2+1])) : 4; e2 += d*d; }
+                  if (e2 < best.e) best = { e: e2, f };
+                } finally { [Kf, rv2, tv2, Rf].forEach(mm => { if (mm) mm.delete(); }); }
+              }
+              out.fest = best.f;
             }
-            out.fest = best.f;
-          }
-          [Om, Im, K, dist, rv, tv, Rm].forEach(mm => mm.delete());
+          } finally { [Om, Im, K, dist, rv, tv, Rm].forEach(mm => { if (mm) mm.delete(); }); }
         } else out.inliers = r.n;
       }
       out.ms = performance.now() - t0; out.subset = idx ? idx.length : N; out.subsetArt = sub.art;
@@ -301,13 +320,14 @@ async function loadMap() {
     const b = await r.blob(); $('prog').value = ++done / files.length; return b; };
   const [d, x, p, pano, edges] = await Promise.all(files.map(get));
   // optional: fehlt die Datei (ältere Karte), arbeitet der Abgleich wie bis 3.5 mit dem Sichtkegel
-  let src = null;
+  // srcMissing (dauerhaft im Zwischenspeicher) nur bei 404; Netzfehler o. Ä. -> beim nächsten Laden erneut versuchen
+  let src = null, srcMissing = false;
   if (meta.cams) try { const r = await fetch(DATA_URL + 'map_src.bin?v=' + encodeURIComponent(meta.created));
-    if (r.ok) { const u = new Uint16Array(await r.arrayBuffer()); if (u.length === meta.n) src = u; } } catch (e) {}
+    if (r.ok) { const u = new Uint16Array(await r.arrayBuffer()); if (u.length === meta.n) src = u; } else if (r.status === 404) srcMissing = true; } catch (e) {}
   // Bilder als { buffer, type } statt Blob: Safari kann Blobs in IndexedDB nicht zuverlässig speichern
   const raw = async b => ({ buffer: await b.arrayBuffer(), type: b.type });
   const data = { meta, desc: new Uint8Array(await d.arrayBuffer()), xyz: new Float32Array(await x.arrayBuffer()), pts: await p.arrayBuffer(),
-    pano: await raw(pano), edges: await raw(edges), src, srcMissing: !src };
+    pano: await raw(pano), edges: await raw(edges), src, srcMissing };
   if (data.desc.length !== meta.n * 32 || data.xyz.length !== meta.n * 3) throw new Error('Kartendateien passen nicht zusammen');
   try { await IDB.set(IDB_KEY, data); } catch (e) {}
   return data;
@@ -406,7 +426,7 @@ async function startCam() {
     const cb = (now, meta) => { S.newFrame = true; if (!document.hidden && now > S.lastVisT) S.frameAfterVis = true;
       const hasCap = typeof meta.captureTime === 'number' && meta.captureTime > 0;
       const t = hasCap ? meta.captureTime : meta.receiveTime;
-      if (t > 0 && Math.abs(t - performance.now()) < 5000) { S.frameT = t; if (hasCap && !S.capT) { S.capT = true; S.lag = 30; } }
+      if (t > 0 && Math.abs(t - performance.now()) < 5000) { S.frameT = t; if (hasCap && !S.capT) { S.capT = true; S.lag = 30; loadLag(); } }
       cam.requestVideoFrameCallback(cb); };
     cam.requestVideoFrameCallback(cb);
   }
@@ -417,26 +437,62 @@ function checkSize() {
   S.vw = cam.videoWidth; S.vh = cam.videoHeight; S.focalKey = `vps3_focal_${S.vw}x${S.vh}`;
   let fn = NaN; try { const st = JSON.parse(localStorage.getItem(S.focalKey)); fn = typeof st === 'number' ? st : st.fn; } catch (e) {}
   if (Q.get('fn')) fn = +Q.get('fn');
-  S.focalNorm = isFinite(fn) && fn > 0.5 ? fn : null; S.fests = [];
+  S.focalNorm = isFinite(fn) && fn > 0.5 ? fn : null; S.fests = []; S.festDone = false;
   if (S.vw > S.vh) msg('Bitte das Handy hochkant halten.', 4000);
 }
+const D_CAM = [1,0,0, 0,-1,0, 0,0,-1];           // Kamera (x rechts, y unten, z vorn) -> Gerät
+function screenRot() { const ang = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * DEG;
+  if (!ang) return M.I; const c = Math.cos(-ang), s = Math.sin(-ang); return [c,-s,0, s,c,0, 0,0,1]; }
+// Sensor-Verlauf: Rraw = Gerät -> Erde; gespeichert wird Kamera -> Erde
+function pushSensor(t, Rraw) {
+  if (S.hist.length && t <= S.hist[S.hist.length-1].t) return;
+  if (S.hist.length && t - S.hist[S.hist.length-1].t > 1500) sensorReset('Sensorpause');
+  const R = M.mul(M.mul(Rraw, screenRot()), D_CAM);
+  S.Rdev = R; S.sensor = true; S.lastSensorT = performance.now();
+  S.hist.push({ t, R }); while (S.hist.length && S.hist[0].t < t - 30000) S.hist.shift();
+}
+function evT(e) { let t = e.timeStamp; if (!(t > 0) || Math.abs(t - performance.now()) > 5000) t = performance.now(); return t; }
+// Direktes Gyroskop (ab 3.7): devicemotion.rotationRate (°/s, Geräteachsen: alpha um z, beta um x, gamma um y) wird
+// aufintegriert und liefert den Verlauf mit hoher Rate und wenig Verzögerung. deviceorientation zieht die Lage nur sehr
+// sanft nach (Drift/Schwerkraft), und nur bei ruhiger Drehung (sonst brächte seine Verzögerung einen Versatz zurück).
+// Weicht das Gyroskop stark ab (z. B. falsche Einheit), fällt die Seite auf reines deviceorientation zurück.
+const GYRO_K = 0.01, GYRO_CALM = 10, GYRO_MAXDEV = 20;
 async function startSensor() {
+  try { if (GYRO_ON && typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission) await DeviceMotionEvent.requestPermission(); } catch (e) { }
   try { if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) { const r = await DeviceOrientationEvent.requestPermission(); if (r !== 'granted') msg('Bewegungssensor nicht freigegeben – nur Bildabgleich.', 4000); } } catch (e) { }
+  loadLag();
   window.addEventListener('deviceorientation', e => {
     if (e.alpha === null) return;
     const a = e.alpha*DEG, b = e.beta*DEG, g = e.gamma*DEG;
     const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cg = Math.cos(g), sg = Math.sin(g);
-    let Rd = M.mul(M.mul([ca,-sa,0, sa,ca,0, 0,0,1], [1,0,0, 0,cb,-sb, 0,sb,cb]), [cg,0,sg, 0,1,0, -sg,0,cg]);
-    const ang = ((screen.orientation && screen.orientation.angle) || window.orientation || 0) * DEG;
-    if (ang) { const c = Math.cos(-ang), s = Math.sin(-ang); Rd = M.mul(Rd, [c,-s,0, s,c,0, 0,0,1]); }
-    const D = [1,0,0, 0,-1,0, 0,0,-1];           // Kamera (x rechts, y unten, z vorn) -> Gerät
-    const R = M.mul(Rd, D);                      // Kamera -> Erde (Ost, Nord, oben)
-    let t = e.timeStamp; if (!(t > 0) || Math.abs(t - performance.now()) > 5000) t = performance.now();
-    if (S.hist.length && t - S.hist[S.hist.length-1].t > 1500) sensorReset('Sensorpause');
-    S.Rdev = R; S.sensor = true; S.lastSensorT = performance.now();
-    S.hist.push({ t, R }); while (S.hist.length && S.hist[0].t < t - 30000) S.hist.shift();
+    const Ro = M.mul(M.mul([ca,-sa,0, sa,ca,0, 0,0,1], [1,0,0, 0,cb,-sb, 0,sb,cb]), [cg,0,sg, 0,1,0, -sg,0,cg]);
+    S.Ro = Ro;
+    if (S.gyro && S.Rg && performance.now() - S.lastGyroT < 300) {
+      const dev = M.angle(S.Rg, Ro);
+      if (dev > GYRO_MAXDEV) { S.Rg = Ro; S.gyroBad = (S.gyroBad || 0) + 1; if (S.gyroBad >= 3) { S.gyro = false; S.gyroOff = true; loadLag(); } return; }
+      if (!(S.gRate > GYRO_CALM)) S.Rg = M.slerp(S.Rg, Ro, GYRO_K);
+      return;
+    }
+    S.Rg = Ro; pushSensor(evT(e), Ro);      // ohne Gyroskop: wie bis 3.6
+  });
+  if (GYRO_ON) window.addEventListener('devicemotion', e => {
+    const r = e.rotationRate; if (S.gyroOff || !S.Ro || !r || r.alpha == null || r.beta == null || r.gamma == null) return;
+    const t = evT(e);
+    if (!S.gyro || !S.Rg || t <= S.gT || t - S.gT > 200) {   // Start oder Lücke: an deviceorientation anknüpfen
+      S.Rg = S.Ro; S.gT = t; S.lastGyroT = performance.now(); if (!S.gyro) { S.gyro = true; loadLag(); } return; }
+    const dt = (t - S.gT) / 1000; S.gT = t;
+    S.gRate = Math.hypot(r.alpha, r.beta, r.gamma);
+    S.Rg = M.mul(S.Rg, M.rotv([r.beta*DEG*dt, r.gamma*DEG*dt, r.alpha*DEG*dt]));
+    S.lastGyroT = performance.now(); pushSensor(t, S.Rg);
   });
 }
+// Gelernte Verzögerung merken (je Bildzeit-Modus und Sensorquelle), damit der Start nicht 20 s mit falschem Wert läuft
+function lagKey() { return `vps3_lag_${S.capT ? 'cap' : 'ohnecap'}_${S.gyro ? 'gyro' : 'ori'}`; }
+function loadLag() {
+  const k = lagKey(); if (k === S.lagLoadedKey) return; S.lagLoadedKey = k; if (S.lagN >= 8) return;
+  try { const v = localStorage.getItem(k); if (v !== null && isFinite(+v) && +v >= -50 && +v <= 300) { S.lag = +v; S.lagFromCache = true; } } catch (e) {}
+}
+function saveLag() { if (S.lagN >= 8) try { localStorage.setItem(lagKey(), String(S.lag)); } catch (e) {} }
 // Nach Pausen (Seite verdeckt, Benachrichtigungen, Bildschirmaufnahme gestartet) springt der Sensor oft: Ausrichtung neu setzen
 function sensorReset(why) { S.needSnap = true; S.fixes = []; S.sinceReset = 0; S.lastReset = why; }
 // App-Wechsel / Bildschirmsperre: Bilder und Worker-Ergebnisse von vor dem Wechsel sind veraltet.
@@ -473,7 +529,7 @@ function estimateLag() {
   let best = S.lag, bc = cost(S.lag); const cur = bc;
   for (let L = -50; L <= 300; L += 10) { const c = cost(L); if (c < bc) { bc = c; best = L; } }
   if (bc < cur - 0.05) S.lag = Math.round(S.lag + 0.3 * (best - S.lag));
-  S.lagCost = bc;
+  S.lagCost = bc; saveLag();
 }
 
 // ------------------------------------------------------------------ Abgleich
@@ -482,7 +538,7 @@ let qid = 0;
 function vps(opts = {}) {
   if (!S.camOn || !S.workerMap || S.busy || cam.readyState < 2 || document.hidden || !S.frameAfterVis) return;
   checkSize();
-  S.busy = true; S.busyT = performance.now();
+  S.busy = true; S.busyT = performance.now(); S.lastTry = S.busyT;   // Takt zählt erst ab einer wirklich gesendeten Anfrage
   const tcap = frameTime();
   const Rs = S.Rdev && S.hist.length ? sensorAt(tcap - S.lag) : null;
   const Rpred = currentRot(tcap);
@@ -494,7 +550,8 @@ function vps(opts = {}) {
   let prior = null;
   if (S.pos && Rpred && performance.now() - S.lastFix < 6000 && S.focalNorm && !opts.calib) {
     const half = Math.atan(Math.hypot(0.5, 0.5 * qh / qw) / S.focalNorm) + 10 * DEG;
-    prior = { c: S.pos, fw: M.v(Rpred, [0,0,1]), half, vis: VIS_ON };
+    // nach einem Fehlschlag mit Sichtbarkeits-Filter einmal mit dem breiteren Sichtkegel versuchen
+    prior = { c: S.pos, fw: M.v(Rpred, [0,0,1]), half, vis: VIS_ON && !(S.last && !S.last.ok && S.last.subsetArt === 2) };
   }
   const id = ++qid;
   const sentT = S.busyT;
@@ -503,19 +560,22 @@ function vps(opts = {}) {
       if (tcap < S.lastVisT || sentT < S.lastVisT) { S.staleDrops = (S.staleDrops || 0) + 1; return; }
       solve(m, { opts, Rs, Rpred, tcap, qw, qh, t0: sentT });
     } finally { if (S.busyT === sentT) S.busy = false; } };
-  worker.postMessage({ type: 'q', id, img, fn: S.focalNorm, calib: !!opts.calib || !S.focalNorm, festim: S.fests.length < 25 || S.fixCount % 4 === 0, nfeat: S.nfeat, prior }, [img.data.buffer]);
+  worker.postMessage({ type: 'q', id, img, fn: S.focalNorm, calib: !!opts.calib || !S.focalNorm, festim: !S.festDone && (S.fests.length < 25 || S.fixCount % 4 === 0), nfeat: S.nfeat, prior }, [img.data.buffer]);
 }
 function solve(m, c) {
   const rec = { time: new Date().toISOString(), ok: false, pairs: m.pairs || 0, inliers: m.inliers || 0, reproj: m.reproj ?? NaN, errBefore: NaN, posJump: NaN,
     rate: S.hist.length ? sensorRate(c.tcap - S.lag) : NaN, lag: S.lag, sensor: !!c.Rs, applied: S.apply, warmup: S.sinceReset < 2, subset: m.subset, subsetArt: m.subsetArt, ms: 0 };
   if (m.type === 'err') { rec.error = m.msg; S.last = rec; S.log.push(rec); return; }
-  if (m.cal) { S.focalNorm = m.cal; S.fests = []; msg(`Bildwinkel grob: ${hfov().toFixed(1)}° – wird verfeinert`); }
+  if (m.cal) { S.focalNorm = m.cal; S.fests = []; S.festDone = false; msg(`Bildwinkel grob: ${hfov().toFixed(1)}° – wird verfeinert`); }
   if (m.ok && m.fest && m.inliers >= 40 && m.reproj <= 3) {
     S.fests.push(m.fest); if (S.fests.length > 40) S.fests.shift();
     if (S.fests.length >= 5) { const v = [...S.fests].sort((a, b) => a - b), med = v[v.length >> 1];
       if (Math.abs(med / S.focalNorm - 1) > 0.004) { S.focalNorm = med; m.fnChanged = true; }
       localStorage.setItem(S.focalKey, JSON.stringify({ fn: S.focalNorm, n: S.fests.length }));
-      if (S.fests.length === 5) msg(`Bildwinkel bestimmt: ${hfov().toFixed(1)}° breit`); }
+      if (S.fests.length === 5) msg(`Bildwinkel bestimmt: ${hfov().toFixed(1)}° breit`);
+      // 12 gute Messungen mit Streuung < 0,5 %: Schätzung abschalten (spart Rechenzeit im Worker)
+      if (S.fests.length >= 12) { const w = S.fests.slice(-12), mu = w.reduce((a, b) => a + b, 0) / 12;
+        const sd = Math.sqrt(w.reduce((a, b) => a + (b - mu) ** 2, 0) / 12); if (sd / mu < 0.005) S.festDone = true; } }
   }
   if (m.ok) {
     const Rw2c = m.R, t = m.t; const Rc2l = M.T(Rw2c); const pos = M.v(Rc2l, [-t[0], -t[1], -t[2]]);
@@ -544,7 +604,7 @@ function solve(m, c) {
         if (dtPosRaw > 6 || (S.candY !== null && Math.abs(pos[1] - S.candY) < 0.2)) { S.candY = null; return pos[1]; }
         S.candY = pos[1]; rec.yHeld = true; return S.pos[1];
       };
-      if (!S.pos || now - S.lastFix > 6000) { S.pos = pos; S.lastPosT = now; S.candY = null; }
+      if (!S.pos || now - S.lastFix > 6000) { S.pos = pos; S.lastPosT = now; S.candY = null; S.drawSnap = true; }
       else if (rec.posJump < 1.0) {
         const r = weak ? 0.2 : 0.35;
         S.pos = [S.pos[0] + r * (pos[0] - S.pos[0]), newY(0.12), S.pos[2] + r * (pos[2] - S.pos[2])]; S.lastPosT = now;
@@ -552,7 +612,9 @@ function solve(m, c) {
         // Sprung >= 1 m: Gehgeschwindigkeit mit gedeckelter Zeit (max. 3 s), viele Inlier, Drehung passt zum Sensor
         const dtPos = Math.min(3, dtPosRaw);
         const sensorOk = !isFinite(rec.errBefore) || rec.errBefore < 5;
-        const speedOk = m.inliers >= 40 && m.reproj <= 2.5 && sensorOk && rec.posJump / Math.max(0.4, dtPos) <= 2.2;
+        // ab 3.7 auch mit etwas weniger Punkten, wenn Rückprojektion und Sensor-Drehung gut passen (Gehen)
+        const strong = (m.inliers >= 40 && m.reproj <= 2.5) || (m.inliers >= 30 && m.reproj <= 2.0 && isFinite(rec.errBefore) && rec.errBefore < 4);
+        const speedOk = strong && sensorOk && rec.posJump / Math.max(0.4, dtPos) <= 2.2;
         const candOk = S.cand && len(sub(pos, S.cand)) < 1.2;
         if (dtPosRaw > 6 || speedOk || candOk) { S.pos = [pos[0], newY(1), pos[2]]; S.lastPosT = now; rec.posSnap = true; }
         else rec.posHeld = true;
@@ -562,14 +624,14 @@ function solve(m, c) {
       if (c.Rs) {
         const Cnew = M.mul(Rc2l, M.T(c.Rs));
         // großer Fehler oder nach Pause: sofort neu setzen statt langsam nachführen (auch bei "Korrektur aus")
-        if (!S.C || S.needSnap || (isFinite(rec.errBefore) && rec.errBefore > 10)) { S.C = Cnew; S.needSnap = false; if (rec.errBefore > 10) { S.fixes = []; rec.snap = true; } }
+        if (!S.C || S.needSnap || (isFinite(rec.errBefore) && rec.errBefore > 10)) { S.C = Cnew; S.needSnap = false; S.drawSnap = true; if (rec.errBefore > 10) { S.fixes = []; rec.snap = true; } }
         else if (S.apply || c.opts.force) S.C = M.slerp(S.C, Cnew, weak ? 0.3 : 0.6);
         S.fixes.push({ t: c.tcap, R: Rc2l }); if (S.fixes.length > 30) S.fixes.shift(); estimateLag();
       }
       const [y, p] = M.yp(Rc2l); rec.yaw = y; rec.pitch = p;
     } else rec.reject = `unplausibel (${m.inliers} Punkte, ${(+m.reproj).toFixed(1)} px, Höhe ${pos[1].toFixed(1)} m)`;
   }
-  rec.fest = m.fest; rec.nfeat = S.nfeat; rec.hamMed = m.hamMed; rec.version = VERSION; rec.cvUrl = CV_URL;
+  rec.fest = m.fest; rec.nfeat = S.nfeat; rec.hamMed = m.hamMed; rec.version = VERSION; rec.cvUrl = CV_URL; rec.gyro = S.gyro; rec.fps = S.fps;
   if (m.type !== 'err') { if ((m.pairs || 0) < 50) S.nfeat = 2000; else if (m.pairs > 120) S.nfeat = 1000; }
   rec.ms = performance.now() - c.t0; rec.focalNorm = S.focalNorm; rec.lag = S.lag; S.last = rec; S.log.push(rec); saveLog();
   if (c.opts.notify) msg(rec.ok ? `Geortet: ${rec.inliers} Punkte, ${rec.reproj.toFixed(1)} px Abweichung` : 'Keine sichere Ortung – auf Fassaden richten und nochmal');
@@ -591,7 +653,10 @@ function toScreen(R, c, X, vp) {
 function frame() {
   requestAnimationFrame(frame);
   if (!S.camOn) return;
-  const vp = viewParams(); const R = currentRot(); const c = S.pos;
+  const tNow = performance.now(), dt = S.lastFrameT ? Math.min(0.25, Math.max(0, (tNow - S.lastFrameT) / 1000)) : 0; S.lastFrameT = tNow;
+  if (dt > 0) S.fps = isFinite(S.fps) ? S.fps + 0.05 * (1 / dt - S.fps) : 1 / dt;
+  updateDraw(dt);
+  const vp = viewParams(); const R = drawRot(); const c = S.posDraw;
   gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, vp.W, vp.H); gl.disable(gl.BLEND);
   gl.useProgram(pView); gl.bindVertexArray(null);
   gl.activeTexture(gl.TEXTURE0); gl.bindTexture(gl.TEXTURE_2D, camTex);
@@ -620,7 +685,25 @@ function frame() {
   if (S.showHud) drawHud(R, c);
   // automatischer Abgleich; hängt der Thread (z. B. Seite pausiert), nach 8 s freigeben
   if (S.busy && performance.now() - S.busyT > 8000) dropPending();   // hängende Anfrage: Antwort später ignorieren
-  if (performance.now() - (S.lastTry || 0) > (S.fixCount ? VPS_INTERVAL : 500)) { S.lastTry = performance.now(); vps(); }
+  // Takt: S.lastTry setzt erst vps() beim Senden (bis 3.6 wurde er auch bei "busy" verbraucht -> doppelter Abstand)
+  if (!S.busy && performance.now() - (S.lastTry || 0) > vpsInterval()) vps();
+}
+function vpsInterval() {
+  if (!S.fixCount) return VPS_INT_SEARCH;
+  return S.last && S.last.subsetArt === 2 && S.last.ms < 600 ? VPS_INT_FAST : VPS_INT;
+}
+// Anzeige folgt dem Zielzustand (S.pos, S.C, S.Rfix) exponentiell; bei Erstortung / neu gesetzter Ausrichtung sofort
+function updateDraw(dt) {
+  if (S.drawSnap || !S.posDraw || !S.pos) { S.posDraw = S.pos; S.Cdraw = S.C; S.RfixDraw = S.Rfix; S.drawSnap = false; return; }
+  const a = 1 - Math.exp(-dt / DRAW_TAU);
+  S.posDraw = [0, 1, 2].map(i => S.posDraw[i] + a * (S.pos[i] - S.posDraw[i]));
+  S.Cdraw = S.C && S.Cdraw ? M.slerp(S.Cdraw, S.C, a) : S.C;
+  S.RfixDraw = S.Rfix && S.RfixDraw ? M.slerp(S.RfixDraw, S.Rfix, a) : S.Rfix;
+}
+// Drehung für die Anzeige: wie currentRot, aber mit dem weich nachgeführten Zustand
+function drawRot() {
+  if (S.sensor && S.Cdraw && !S.needSnap && performance.now() - S.lastSensorT < 1000) return M.mul(S.Cdraw, sensorAt(performance.now() - S.lag));
+  return S.RfixDraw;
 }
 function drawRing(R, c, vp) {
   hx.lineWidth = 1.5*dpr; hx.strokeStyle = 'rgba(0,255,255,.9)'; hx.fillStyle = 'rgba(0,255,255,.95)'; hx.font = `${11*dpr}px system-ui`; hx.textAlign = 'center';
@@ -688,7 +771,8 @@ function drawHud(R, c) {
   if (c) lines.push(`Position: x ${c[0].toFixed(1)} · z ${c[2].toFixed(1)} · Höhe ${c[1].toFixed(2)} m · zur Markierung ${Math.hypot(c[0] - S.marker[0], c[2] - S.marker[2]).toFixed(1)} m`);
   lines.push(`Fehler vor Korrektur: ${f2(L.errBefore)}° · Rückprojektion: ${f2(L.reproj)} px · Positionssprung: ${f2(L.posJump)} m`);
   lines.push(`Bildwinkel: ${S.focalNorm ? hfov().toFixed(1) + '°' + (S.fests.length < 5 ? ` (schätzt ${S.fests.length}/5)` : ` (${S.fests.length} Messungen)`) : 'wird bestimmt'} · Sensor: ${S.sensor ? 'ja' : 'nein'} · Korrektur: ${S.apply ? 'an' : 'aus'}`);
-  if (S.sensor) lines.push(`Zeitabgleich: ${S.lag} ms${S.capT ? ' (Bildzeit vom Browser)' : ''}${S.lagN >= 8 ? ` · Rest ${f2(S.lagCost)}°` : ` · sammelt (${S.lagN}/8)`} · Drehung ${isFinite(L.rate) ? L.rate.toFixed(0) + '°/s' : '–'}`);
+  lines.push(`Gyroskop: ${S.gyro ? 'direkt' : GYRO_ON ? 'nicht verfügbar' : 'aus (?gyro=0)'} · ${isFinite(S.fps) ? S.fps.toFixed(0) : '–'} fps · Takt ${vpsInterval()} ms${S.festDone ? ' · Bildwinkel fest' : ''}`);
+  if (S.sensor) lines.push(`Zeitabgleich: ${S.lag} ms${S.capT ? ' (Bildzeit vom Browser)' : ''}${S.lagFromCache && S.lagN < 8 ? ' (gemerkt)' : ''}${S.lagN >= 8 ? ` · Rest ${f2(S.lagCost)}°` : ` · sammelt (${S.lagN}/8)`} · Drehung ${isFinite(L.rate) ? L.rate.toFixed(0) + '°/s' : '–'}`);
   const good = S.log.filter(r => isFinite(r.errBefore) && !r.warmup && !r.snap).slice(-20);
   const st = good.filter(r => r.rate < 5).map(r => r.errBefore).sort((a, b) => a - b), mv = good.filter(r => !(r.rate < 5)).map(r => r.errBefore).sort((a, b) => a - b);
   const md = a => a.length ? a[a.length >> 1].toFixed(2) + '°' : '–';
@@ -710,11 +794,11 @@ $('bOverlay').onclick = () => { const order = ['points', 'edges', 'pano', 'off']
   S.overlay = order[(order.indexOf(S.overlay) + 1) % order.length]; $('bOverlay').textContent = names[S.overlay]; $('bOverlay').className = S.overlay === 'off' ? 'off' : 'on'; };
 $('opacity').oninput = e => S.opacity = +e.target.value;
 $('bNow').onclick = () => { dropPending(); vps({ force: true, notify: true }); };
-$('bCal').onclick = () => { dropPending(); S.fests = []; vps({ calib: true, force: true, notify: true }); msg('Bildwinkel wird bestimmt … auf Fassaden richten', 2000); };
+$('bCal').onclick = () => { dropPending(); S.fests = []; S.festDone = false; vps({ calib: true, force: true, notify: true }); msg('Bildwinkel wird bestimmt … auf Fassaden richten', 2000); };
 $('bHide').onclick = () => { $('bar').style.display = 'none'; $('menuBtn').style.display = 'block'; };
 $('menuBtn').onclick = () => { $('bar').style.display = 'flex'; $('menuBtn').style.display = 'none'; };
 function download(name, text, type) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
-const CSV_COLS = ['time','ok','pairs','inliers','reproj','px','py','pz','distMarker','posJump','errBefore','rate','lag','yaw','pitch','focalNorm','sensor','applied','warmup','snap','subset','ms','reject','fest','posHeld','posSnap','weak','nfeat','version','cvUrl','hamMed','dtPos','yHeld','subsetArt'];
+const CSV_COLS = ['time','ok','pairs','inliers','reproj','px','py','pz','distMarker','posJump','errBefore','rate','lag','yaw','pitch','focalNorm','sensor','applied','warmup','snap','subset','ms','reject','fest','posHeld','posSnap','weak','nfeat','version','cvUrl','hamMed','dtPos','yHeld','subsetArt','gyro','fps'];
 function csvOf(log) { return [CSV_COLS.join(';')].concat(log.map(r => CSV_COLS.map(k => { const v = r[k]; return typeof v === 'number' ? (isFinite(v) ? v.toFixed(3).replace('.', ',') : '') : (v ?? ''); }).join(';'))).join('\n'); }
 function csvName(log) { const t = (log[0] && log[0].time) || new Date().toISOString(); return `vps3-protokoll-${t.slice(0,19).replace(/:/g,'-')}.csv`; }
 $('bCsv').onclick = () => download(csvName(S.log), csvOf(S.log), 'text/csv');
