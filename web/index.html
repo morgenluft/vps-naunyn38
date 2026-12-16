@@ -458,8 +458,12 @@ function evT(e) { let t = e.timeStamp; if (!(t > 0) || Math.abs(t - performance.
 // Weicht das Gyroskop stark ab (z. B. falsche Einheit), fällt die Seite auf reines deviceorientation zurück.
 const GYRO_K = 0.01, GYRO_CALM = 10, GYRO_MAXDEV = 20;
 async function startSensor() {
-  try { if (GYRO_ON && typeof DeviceMotionEvent !== 'undefined' && DeviceMotionEvent.requestPermission) await DeviceMotionEvent.requestPermission(); } catch (e) { }
-  try { if (typeof DeviceOrientationEvent !== 'undefined' && DeviceOrientationEvent.requestPermission) { const r = await DeviceOrientationEvent.requestPermission(); if (r !== 'granted') msg('Bewegungssensor nicht freigegeben – nur Bildabgleich.', 4000); } } catch (e) { }
+  // iOS Safari: beide Freigaben synchron im selben Klick anstoßen (ein await dazwischen verbraucht die Nutzergeste)
+  const ask = (E) => { try { return E && E.requestPermission ? Promise.resolve(E.requestPermission()) : null; } catch (e) { return Promise.reject(e); } };
+  const pm = GYRO_ON && typeof DeviceMotionEvent !== 'undefined' ? ask(DeviceMotionEvent) : null;
+  const po = typeof DeviceOrientationEvent !== 'undefined' ? ask(DeviceOrientationEvent) : null;
+  const [, ro] = await Promise.allSettled([pm, po]);
+  if (po && !(ro.status === 'fulfilled' && ro.value === 'granted')) msg('Bewegungssensor nicht freigegeben – nur Bildabgleich.', 4000);
   loadLag();
   window.addEventListener('deviceorientation', e => {
     if (e.alpha === null) return;
@@ -468,8 +472,11 @@ async function startSensor() {
     const Ro = M.mul(M.mul([ca,-sa,0, sa,ca,0, 0,0,1], [1,0,0, 0,cb,-sb, 0,sb,cb]), [cg,0,sg, 0,1,0, -sg,0,cg]);
     S.Ro = Ro;
     if (S.gyro && S.Rg && performance.now() - S.lastGyroT < 300) {
+      // deviceorientation hinkt 100–160 ms hinterher: bei schnellem Schwenken ist ein großer Abstand normal -> Schwelle mitwachsen lassen
       const dev = M.angle(S.Rg, Ro);
-      if (dev > GYRO_MAXDEV) { S.Rg = Ro; S.gyroBad = (S.gyroBad || 0) + 1; if (S.gyroBad >= 3) { S.gyro = false; S.gyroOff = true; loadLag(); } return; }
+      // Zähler erst nach 2 s ohne Ausreißer zurücksetzen (direkt nach einem Neuanschluss ist dev immer klein)
+      if (dev < 8 && performance.now() - (S.gyroBadT || 0) > 2000) S.gyroBad = 0;
+      if (dev > GYRO_MAXDEV + 0.25 * (S.gRate || 0)) { S.Rg = Ro; S.gyroBad = (S.gyroBad || 0) + 1; S.gyroBadT = performance.now(); if (S.gyroBad >= 3) { S.gyroOff = true; setGyro(false); } return; }
       if (!(S.gRate > GYRO_CALM)) S.Rg = M.slerp(S.Rg, Ro, GYRO_K);
       return;
     }
@@ -479,7 +486,7 @@ async function startSensor() {
     const r = e.rotationRate; if (S.gyroOff || !S.Ro || !r || r.alpha == null || r.beta == null || r.gamma == null) return;
     const t = evT(e);
     if (!S.gyro || !S.Rg || t <= S.gT || t - S.gT > 200) {   // Start oder Lücke: an deviceorientation anknüpfen
-      S.Rg = S.Ro; S.gT = t; S.lastGyroT = performance.now(); if (!S.gyro) { S.gyro = true; loadLag(); } return; }
+      S.Rg = S.Ro; S.gT = t; S.lastGyroT = performance.now(); if (!S.gyro) setGyro(true); return; }
     const dt = (t - S.gT) / 1000; S.gT = t;
     S.gRate = Math.hypot(r.alpha, r.beta, r.gamma);
     S.Rg = M.mul(S.Rg, M.rotv([r.beta*DEG*dt, r.gamma*DEG*dt, r.alpha*DEG*dt]));
@@ -490,8 +497,12 @@ async function startSensor() {
 function lagKey() { return `vps3_lag_${S.capT ? 'cap' : 'ohnecap'}_${S.gyro ? 'gyro' : 'ori'}`; }
 function loadLag() {
   const k = lagKey(); if (k === S.lagLoadedKey) return; S.lagLoadedKey = k; if (S.lagN >= 8) return;
-  try { const v = localStorage.getItem(k); if (v !== null && isFinite(+v) && +v >= -50 && +v <= 300) { S.lag = +v; S.lagFromCache = true; } } catch (e) {}
+  let v = null; try { v = localStorage.getItem(k); } catch (e) {}
+  if (v !== null && isFinite(+v) && +v >= -50 && +v <= 300) { S.lag = +v; S.lagFromCache = true; }
+  else { S.lag = S.capT ? 30 : 60; S.lagFromCache = false; }   // kein Eintrag: Standard statt Wert der anderen Sensorquelle
 }
+// Sensorquelle wechselt (Gyroskop an/aus): Lag-Schätzung beginnt neu, da sich die Verzögerung ändert
+function setGyro(on) { if (S.gyro === on) return; S.gyro = on; S.fixes = []; S.lagN = 0; loadLag(); }
 function saveLag() { if (S.lagN >= 8) try { localStorage.setItem(lagKey(), String(S.lag)); } catch (e) {} }
 // Nach Pausen (Seite verdeckt, Benachrichtigungen, Bildschirmaufnahme gestartet) springt der Sensor oft: Ausrichtung neu setzen
 function sensorReset(why) { S.needSnap = true; S.fixes = []; S.sinceReset = 0; S.lastReset = why; }
@@ -702,7 +713,7 @@ function updateDraw(dt) {
 }
 // Drehung für die Anzeige: wie currentRot, aber mit dem weich nachgeführten Zustand
 function drawRot() {
-  if (S.sensor && S.Cdraw && !S.needSnap && performance.now() - S.lastSensorT < 1000) return M.mul(S.Cdraw, sensorAt(performance.now() - S.lag));
+  if (S.sensor && S.Cdraw && !S.needSnap && performance.now() - S.lastSensorT < 1000) return M.mul(S.Cdraw, sensorAt(frameTime() - S.lag));
   return S.RfixDraw;
 }
 function drawRing(R, c, vp) {
