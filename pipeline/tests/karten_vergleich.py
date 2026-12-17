@@ -124,11 +124,16 @@ def main():
             'm': ([(int(os.path.basename(f)[:3]), f) for f in sorted(glob.glob(os.path.join(W, 'qd', '*.jpg')))], lambda qi: mk)}
     orb = cv2.ORB_create(1000); bf = cv2.BFMatcher(cv2.NORM_HAMMING)
 
-    def pnp_ransac(obj, ip, Kb):
+    def roh_c(rv, tv):
+        R, _ = cv2.Rodrigues(rv); return (-R.T @ tv).ravel()
+
+    def pnp_ransac(obj, ip, Kb, roh=None):
+        """roh: Liste, bekommt die Kameraposition der rohen EPNP-Pose (vor dem Verfeinern) angehängt."""
         if len(obj) < 15: return None
         good, rv, tv, il = cv2.solvePnPRansac(obj, ip, Kb, dist, iterationsCount=400, reprojectionError=4.0, flags=cv2.SOLVEPNP_EPNP)
         if not good or il is None or len(il) < 25: return None
         il = il[:, 0]
+        if roh is not None: roh.append(roh_c(rv, tv))
         good, rv, tv = cv2.solvePnP(obj[il], ip[il], Kb, dist, rv, tv, True, cv2.SOLVEPNP_ITERATIVE)
         R, _ = cv2.Rodrigues(rv); c = (-R.T @ tv).ravel()
         if not (0.3 < c[1] < 3.2): return None
@@ -141,15 +146,16 @@ def main():
         mm = match(bf, de, D, X, mode, idx)
         if len(mm) < 15: return len(mm), None
         js = np.array([j for _, j in mm]); obj = X[js]; ip = np.array([kp[i].pt for i, _ in mm])
-        if art != 'alle' and pano is not None:
-            ir = np.nonzero(~pano[js])[0]
-            r = pnp_ransac(obj[ir], ip[ir], Kb)
+        if art != 'alle' and pano is not None and pano[js].sum() >= 5:  # wie PANO_SPLIT im Worker
+            ir = np.nonzero(~pano[js])[0]; roh_r = []
+            r = pnp_ransac(obj[ir], ip[ir], Kb, roh_r)
             if r is not None:
                 rv, tv, R, c, il = r
                 if art == 'rueckfall': return len(mm), (c, R[2], len(il), 'rundgang')
                 if art == 'vergleich':
-                    ra = pnp_ransac(obj, ip, Kb)
-                    if ra is not None and np.linalg.norm(ra[3] - c) <= 0.3: return len(mm), (ra[3], ra[2][2], len(ra[4]), 'gemischt')
+                    # wie pnpWahl() im Worker: rohe EPNP-Posen vergleichen, gemischte Pose braucht mindestens so viele Inlier
+                    roh_a = []; ra = pnp_ransac(obj, ip, Kb, roh_a)
+                    if ra is not None and len(ra[4]) >= len(il) and np.linalg.norm(roh_a[0] - roh_r[0]) <= 0.3: return len(mm), (ra[3], ra[2][2], len(ra[4]), 'gemischt')
                     return len(mm), (c, R[2], len(il), 'rundgang')
                 ipn = np.nonzero(pano[js])[0]
                 if len(ipn):

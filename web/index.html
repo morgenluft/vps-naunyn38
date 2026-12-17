@@ -178,9 +178,12 @@ function camC(rv, tv) {
 // Panorama-Abgleich (ab 3.8): Panorama-Merkmale (map_src.bin == PANO) liegen gegenüber dem Rundgang leicht verkippt
 // (unter der Rundgang-Pose ~15 px zu hoch im Bild). Zusammen mit fernen Fassadenpunkten kann das die Pose ~0,5 m nach
 // oben ziehen. Daher: erst nur Rundgang-Paare. Ergibt das >= PANO_MIN Inlier und eine plausible Höhe, wird die Pose aus
-// allen Paaren nur genommen, wenn sie höchstens PANO_TOL m von der Rundgang-Pose liegt (an der Markierung genauer, weil
-// das Panorama dort die meisten Punkte trägt); sonst gilt die Rundgang-Pose. Rundgang zu schwach: alle Paare wie bisher.
-const PANO_MIN = 25, PANO_TOL = 0.3;
+// allen Paaren nur genommen, wenn sie mindestens so viele Inlier hat und höchstens PANO_TOL m von der Rundgang-Pose liegt
+// (an der Markierung genauer, weil das Panorama dort die meisten Punkte trägt); sonst gilt die Rundgang-Pose.
+// Rundgang zu schwach: alle Paare wie bisher. Getrennt wird nur ab PANO_SPLIT Panorama-Paaren (sonst ein PnP wie bisher).
+// Verglichen werden die rohen EPNP-Posen (vor dem Verfeinern), wie in karten_vergleich.py --panorama vergleich.
+const PANO_MIN = 25, PANO_TOL = 0.3, PANO_SPLIT = 5;
+function hoeheOk(r) { const y = camC(r.rv, r.tv)[1]; return y > 0.3 && y < 3.2; }
 function pnpWahl(sets, fpx, w, h, iters, thr) {
   const alle = sets[sets.length - 1];
   if (sets.length > 1 && sets[0].n >= 15) {
@@ -188,7 +191,7 @@ function pnpWahl(sets, fpx, w, h, iters, thr) {
     if (rr.ok && rr.n >= PANO_MIN) { const cr = camC(rr.rv, rr.tv);
       if (cr[1] > 0.3 && cr[1] < 3.2) {
         const ra = pnp(alle.obj, alle.img, alle.n, fpx, w, h, iters, thr);
-        if (ra.ok) { const ca = camC(ra.rv, ra.tv);
+        if (ra.ok && ra.n >= rr.n) { const ca = camC(ra.rv, ra.tv);
           if (Math.hypot(ca[0]-cr[0], ca[1]-cr[1], ca[2]-cr[2]) <= PANO_TOL) return { r: ra, s: alle, wahl: 2 }; }
         return { r: rr, s: sets[0], wahl: 0 }; } }
   }
@@ -251,15 +254,16 @@ self.onmessage = async (e) => {
       const W = m.img.width, H = m.img.height;
       // Paarmengen in Reihenfolge: nur Rundgang (falls map_src.bin da ist und Panorama-Paare vorkommen), dann alle
       const nR = objR.length / 3, alle = { obj, img, n: pairs, pano: 1 };
-      const sets = SRC && nR < pairs ? [{ obj: objR, img: imgR, n: nR, pano: 0 }, alle] : [alle];
+      const sets = SRC && pairs - nR >= PANO_SPLIT ? [{ obj: objR, img: imgR, n: nR, pano: 0 }, alle] : [alle];
       let fn = m.fn, cal = null;
       if (pairs >= 15 && (m.calib || !fn)) {
         for (const st of sets) { if (st.n < 15) continue;
           let best = { n: -1, fn: 1.3 };
           for (let f = 0.9; f <= 2.2; f *= 1.04) { const r = pnp(st.obj, st.img, st.n, f*W, W, H, 150, 4.0); if (r.ok && r.n > best.n) best = { n: r.n, fn: f }; }
-          let fine = { n: -1, fn: best.fn };
-          for (let s = 0.95; s <= 1.051; s += 0.01) { const r = pnp(st.obj, st.img, st.n, best.fn*s*W, W, H, 300, 3.0); if (r.ok && r.n > fine.n) fine = { n: r.n, fn: best.fn*s }; }
-          if (fine.n >= 25) { fn = fine.fn; cal = fn; break; }
+          let fine = { n: -1, fn: best.fn, r: null };
+          for (let s = 0.95; s <= 1.051; s += 0.01) { const r = pnp(st.obj, st.img, st.n, best.fn*s*W, W, H, 300, 3.0); if (r.ok && r.n > fine.n) fine = { n: r.n, fn: best.fn*s, r }; }
+          // Rundgang-Kalibrierung nur mit plausibler Höhe annehmen (wie pnpWahl); sonst nächste Paarmenge
+          if (fine.n >= 25 && (st === sets[sets.length - 1] || hoeheOk(fine.r))) { fn = fine.fn; cal = fn; break; }
         }
       }
       hams.sort((x, y) => x - y);
