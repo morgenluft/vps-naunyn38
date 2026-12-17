@@ -53,6 +53,7 @@ Status: **wartet auf Mensch** (fertig, Übernahme oder Entscheidung offen) · **
 | CI: Vorschau beim zweiten Push | PR #10, `fix/vorschau-deploy` | **wartet auf Mensch** | übernehmen, **vor** jedem PR mit neuen Kartendaten | Mensch |
 | Karte Variante B (Ausreißer weg, keine Deduplizierung) | PR #4, `feat/karte-variante-b` | **wartet auf Entscheidung** | nur zusammen mit aktuellem Code (≥ v3.6) im Feld testen oder schließen | Mensch |
 | Semantische Karte (Autos, Bäume, Boden ausblenden) | `feat/semantische-karte`, **nur lokal, nicht committet** | **in Arbeit** | committen; Gegenproben messen (siehe 3.1) | Claude |
+| Recherche: vergleichbare Web-AR-Projekte | Issue #12, PR #13, `docs/recherche/` | **wartet auf Mensch** | Claude und Gemini fertig, gegenseitig geprüft. Folgeaufgaben: Issues #14–#22. PR #13 übernehmen, dann #12 schließen | Mensch |
 | v3.4-Paket (Startzeit, Ratio-Test, Geh-Fix, iOS) | Issue #1 | **erledigt** mit PR #2 | Issue schließen | Mensch |
 | Bereinigte Karte (24.583 Merkmale) | PR #3, `feat/kartenqualitaet` | abgelehnt (halbiert Treffer bei gestörten Bildern) | lokalen Branch bei Gelegenheit löschen | – |
 
@@ -128,6 +129,8 @@ Aus `docs/05_Offene_Punkte_und_Ideen.md`, nach Nutzen:
 | D1 | **iPhone/Safari testen** | noch nie auf einem iPhone gelaufen |
 | E2 | Norden bestimmen | Voraussetzung für Kompass-Vorfilter und GPS |
 | – | Markierungsbild mit Vorwissen 8,7 m falsch | offener Ausreißer aus v3.6 |
+
+Aus der Recherche (#12) als Issues angelegt, noch niemand dran: #14 AP3P + geführter Zweitabgleich · #15 Lucas-Kanade zwischen den Ortungen · #16 iPhone-Härtung · #17 schlanke OpenCV.js · #18 Aufnahme/Wiedergabe echter Läufe · #19 Wiederfinden über Kamera-Abstimmung · #20 Gyroskop-Tor + One-Euro · #21 Kompass/GPS · #22 Versuche mit neu gebauter Karte.
 
 Noch ohne Feldtest: v3.5, v3.6, v3.7. Der letzte Feldtest war am 15.12. (22/24 Fixes, Median 0,14 m).
 
