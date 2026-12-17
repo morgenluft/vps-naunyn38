@@ -53,7 +53,7 @@ Status: **wartet auf Mensch** (fertig, Übernahme oder Entscheidung offen) · **
 | CI: Vorschau beim zweiten Push | PR #10, `fix/vorschau-deploy` | **wartet auf Mensch** | übernehmen, **vor** jedem PR mit neuen Kartendaten | Mensch |
 | Karte Variante B (Ausreißer weg, keine Deduplizierung) | PR #4, `feat/karte-variante-b` | **wartet auf Entscheidung** | nur zusammen mit aktuellem Code (≥ v3.6) im Feld testen oder schließen | Mensch |
 | Semantische Karte (Autos, Bäume, Boden ausblenden) | `feat/semantische-karte`, **nur lokal, nicht committet** | **in Arbeit** | committen; Gegenproben messen (siehe 3.1) | Claude |
-| Recherche: vergleichbare Web-AR-Projekte | Issue #12, `docs/recherche/`, Branch `claude/magical-faraday-xyr8ka` | **in Arbeit** | Claude fertig; zweites Modell bearbeitet `Auftrag_Web-AR-Vergleich.md` unabhängig, danach Vergleich in #12 | Gemini / Mensch |
+| Recherche: vergleichbare Web-AR-Projekte | Issue #12, PR #13, `docs/recherche/` | **wartet auf Mensch** | Claude und Gemini fertig, gegenseitig geprüft; gemeinsame Liste in #12. Entscheiden, welche Empfehlungen eigene Issues werden | Mensch |
 | v3.4-Paket (Startzeit, Ratio-Test, Geh-Fix, iOS) | Issue #1 | **erledigt** mit PR #2 | Issue schließen | Mensch |
 | Bereinigte Karte (24.583 Merkmale) | PR #3, `feat/kartenqualitaet` | abgelehnt (halbiert Treffer bei gestörten Bildern) | lokalen Branch bei Gelegenheit löschen | – |
 

@@ -51,7 +51,7 @@ Bei GPL/LGPL nur Ideen übernehmen; ein Build-Skript nach eigenem Muster neu sch
   - Wir hängen das Video unsichtbar ein (`web/index.html:394`). Das ist zu prüfen.
 - **iPhone-Sensoren** (`sdk/src/session/engine/sensors.ts:47-65`):
   - `requestPermission` für **DeviceMotion und DeviceOrientation**, ohne vorheriges `await` im Klick.
-  - Wir fragen nur DeviceOrientation (`web/index.html:424`). PR #8 nutzt aber `devicemotion` für das direkte Gyroskop. Auf iOS fehlt dann die Erlaubnis.
+  - `main` fragt nur DeviceOrientation (`web/index.html:424`). PR #8 fragt beide parallel an (`Promise.allSettled`). *Korrigiert nach Hinweis von Gemini: In der ersten Fassung stand hier fälschlich, dass PR #8 die Erlaubnis fehlt.*
 - **WebKit-Eigenheiten**, laut ihrer CLAUDE.md am iPhone gemessen:
   - `rotationRate` kommt in der Reihenfolge X, Y, Z.
   - `accelerationIncludingGravity` hat das umgekehrte Vorzeichen.
@@ -62,6 +62,7 @@ Bei GPL/LGPL nur Ideen übernehmen; ein Build-Skript nach eigenem Muster neu sch
   - Eine PnP-Lage, die mehr als 3° von der Gyroskop-Lage abweicht, gilt als falsch.
   - Danach wird mit festgehaltener Drehung neu gerechnet.
   - Bei uns gibt es dafür schon `errBefore`. Ein solches Tor könnte falsche Ortungen verhindern und die Mindestzahl an Punkten bei Schnee senken (P3).
+  - **Aber** (nach Geminis Messung, von mir nachgezählt): In unseren Feldprotokollen liegen 20–33 % der angenommenen Ortungen über 3°. Grund: Unsere Sensorvorhersage ist ungenauer als ein frisch integriertes Gyroskop. Ein festes 3°-Tor würde gute Ortungen verwerfen. Siehe Empfehlung 3.
 - **Gyroskop-Verzögerung schätzen** (`src/tracker/gyro.rs:103`): 2 Achsreihenfolgen × 14 Verzögerungen (−20…150 ms). Behalten wird die Annahme, die ≥ 90 % der Bildpaare erklärt. Gleiche Idee wie unsere Lag-Schätzung, aber pro Bildpaar statt pro Ortung.
 - **Merkmale nach der Schwerkraft ausrichten** (`src/tracker/describe.rs:169`): Laut ihrer Simulation steigen richtige Paare von 17–24 % auf 83 %. Wir kennen die Schwerkraft in Karte und Handy, aber die Karte müsste neu gebaut werden (P3, Versuch).
 - **Gezeigtes Bild = verarbeitetes Bild** (`sdk/src/session/engine/backdrop.ts`): Statt des laufenden Videos wird das Bild gezeichnet, zu dem die Lage gehört. Das hat bei ihnen das Zittern am iPhone behoben.
@@ -167,10 +168,10 @@ Bei GPL/LGPL nur Ideen übernehmen; ein Build-Skript nach eigenem Muster neu sch
 | Nr. | Empfehlung | P | Vorbild | Aufwand | Messen mit |
 |---|---|---|---|---|---|
 | 1 | **Lucas-Kanade zwischen den Ortungen:** Bildpunkte der PnP-Inlier mit `cv.calcOpticalFlowPyrLK` verfolgen (9×9, 3 Ebenen, Vorwärts-Rückwärts ≤ 0,5 px) auf ~480 px Graustufen, pro Bild `solvePnP` mit `useExtrinsicGuess` gegen die bekannten 3D-Punkte. Unter 33 % verfolgter Punkte: voller Abgleich. | P1 | ArgusAR `visual_frontend.cpp:176-258`, WebARKit `:638-655` | mittel | Gehtest-Werkzeuge (PR #9): Positionsrate, Sprünge, `errBefore`; neuer Headless-Test mit Bewegung |
-| 2 | **Zweiter, geführter Abgleich:** nach der ersten PnP-Lage Kartenpunkte projizieren, im Umkreis 10–15 px neu zuordnen, PnP erneut. | P3 | mind-ar `matching.js:90-125` | klein–mittel | `karten_vergleich.py --modus raeumlich`, Trefferquote **gestört** |
-| 3 | **Gyroskop-Tor für PnP:** Lage > 3° von der Sensorvorhersage verwerfen (bei frischem Sensor), danach mit fester Drehung verfeinern. Erst offline an Protokollen prüfen: Wie oft wären gute Ortungen verworfen worden? | P3, P6 | quar `relocalize.rs:66` | klein | Feldprotokolle (`errBefore`), `test_schwache_ortung.py` |
+| 2 | **Zweiter, geführter Abgleich:** nach der ersten PnP-Lage Kartenpunkte projizieren, im Umkreis 10–15 px neu zuordnen, PnP erneut. **Zusammen testen mit `SOLVEPNP_AP3P`** statt EPNP im RANSAC (Geminis Vorschlag; Stichprobe 4 statt 5 Punkte, siehe 6.). | P3 | mind-ar `matching.js:90-125` | klein–mittel | `karten_vergleich.py --modus raeumlich`, Trefferquote **gestört** |
+| 3 | **Gyroskop-Tor für PnP, nur für schwache Ortungen und große Sprünge** (12–24 Inlier oder Sprung ≥ 1 m), Schwelle eher 4–5° als 3°. Ein festes 3°-Tor für alle Ortungen würde laut Feldprotokollen 20–33 % guter Ortungen verwerfen (Gemini gemessen, Claude nachgezählt). | P3, P6 | quar `relocalize.rs:66` | klein | Feldprotokolle (`errBefore`), `test_schwache_ortung.py` |
 | 4 | **iPhone-Rezept übernehmen:** sichtbares `<video>`, Attribute und Eigenschaften, `DeviceMotionEvent.requestPermission` zusätzlich, `captureTime`-Fenster [−500, +50] ms, WebKit-Achsreihenfolge beim Gyroskop beachten. | P4, P6 | quar `camera.ts:53-90, 184-187`, `sensors.ts:47-65` | klein | erster iPhone-Test (docs/05 D1) |
-| 5 | **Schlanke OpenCV.js** per GitHub Action bauen (Funktionsliste, ohne dnn/objdetect/photo), SIMD nur nach Vergleichstest. | P5 | webarkit `build.sh`, ArgusAR `CMakeLists.txt` | mittel | Dateigröße, Ladezeit, alle Pflicht-Tests unverändert |
+| 5 | **Schlanke OpenCV.js** per GitHub Action mit dem offiziellen `opencv/platforms/js/build_js.py` (Apache-2.0) bauen: Funktionsliste, ohne dnn/objdetect/photo, **separate `.wasm` statt Base64** (allein das spart 2,42 MB, siehe 6.), SIMD nur nach Vergleichstest. | P5 | opencv `build_js.py`, ArgusAR `CMakeLists.txt` | mittel | Dateigröße, Ladezeit, alle Pflicht-Tests unverändert |
 | 6 | **Wiederfinden ohne Vorwissen:** Abstimmung über Rundgang-Kameras (`SRC/CAMS`), dann nur deren Punkte; alternativ ein k-Medoids-Baum. Erst die obere Grenze offline messen. | P2 | visual-map-localizer, mind-ar `hierarchical-clustering.js` | mittel | `pnptest2.py` ohne Vorwissen: Zeit (ms) und Trefferquote |
 | 7 | **Aufnahme und Wiedergabe echter Läufe:** Graustufenbilder und rohe Sensordaten aufzeichnen, im Headless-Test bitgenau abspielen. | P8 | quar `docs/record.html`, `tools/replay.mjs` | mittel | wird selbst zum Messwerkzeug |
 | 8 | **One-Euro-Filter für die Position** statt fester Mischfaktoren, dazu ein Geschwindigkeitstor. | P6 | mind-ar `one-euro-filter.js`, visual-map-localizer `pose_gate.py` | klein | Gehtest: Zittern gegen Verzögerung |
@@ -190,3 +191,20 @@ Bei GPL/LGPL nur Ideen übernehmen; ein Build-Skript nach eigenem Muster neu sch
 - Lizenzen nur aus der LICENSE-Datei bzw. README gelesen, nicht juristisch geprüft.
 - 8th Wall, AR.js, jsfeat, js-aruco, WebAR.rocks und die WebXR-Entwürfe nur per README.
 - Keine Suche außerhalb von GitHub (GitLab, Fachartikel mit Code). Das wäre eine gute Ergänzung für das zweite Modell.
+
+---
+
+## 6. Nachtrag nach Abgleich mit Gemini (17.12.2026)
+
+Geminis Ergebnis: `docs/recherche/Web-AR-Vergleich_Gemini.md`. Vergleich und gemeinsame Liste: Issue #12. Folgende Punkte habe ich an unserem Code bzw. an der Datei geprüft:
+
+| Aussage (Gemini) | geprüft | Ergebnis |
+|---|---|---|
+| `web/opencv.js` = 10.378.215 B: 223.519 B JS, 10.154.696 B Base64 für 7.616.022 B WASM | Datei zerlegt | **stimmt.** Base64-Aufschlag 2,42 MiB |
+| AP3P, SQPNP, `solvePnPRefineLM`, `calcOpticalFlowPyrLK`, `OPTFLOW_USE_INITIAL_FLOW`, `projectPoints` sind in unserer OpenCV.js nutzbar; `dnn_Net`, `AKAZE`, Farneback sind unnötig drin | in Node geladen, `typeof cv.<name>` | **stimmt.** `undistortPoints` ist nicht exportiert (nur intern); Verzeichnung geht trotzdem über den `dist`-Vektor von `solvePnP` |
+| AP3P: Trefferwahrscheinlichkeit bei 20 % Inliern 47 % → 96 % | OpenCV 4.10 `solvepnp.cpp:243-253` | **zu hoch.** OpenCV zieht für EPNP **5** Punkte, für AP3P **4** (3 + 1 zur Prüfung). Richtig: 12,0 % → 47,3 % (bei 15 %: 3,0 % → 18,3 %). Gewinn ≈ 4×, aber kleiner als angegeben |
+| `captureTime` wird bei uns nur mit ±5000 ms geprüft | `web/index.html:409` | **stimmt** |
+| 3°-Tor verwirft viele gute Ortungen | `tests/protokolle/*.csv`, `errBefore` | **stimmt.** Meine Zählung: 13–33 % je Lauf über 3° (Testlauf 8: 62 %) |
+| PR #8 fragt DeviceMotion an | Branch von PR #8, `index.html:462-465` | **stimmt**; meine Aussage war falsch und ist oben korrigiert |
+| Multi-Index Hashing „ohne Qualitätsverlust“ | Rechnung | **zu optimistisch.** Mit 16 Blöcken à 16 bit findet ein exakter Blocktreffer nur Paare bis 15 bit Abstand sicher. Echte ORB-Paare liegen oft bei 30–60 bit, dann braucht es Suche mit Radius 2–3 je Block (viel mehr Nachschlagen) |
+| `k1` in PnP nutzen | `docs/02`, `docs/04` | Wert −0,048 gibt es nur für das Aufnahme-Handy. Die Online-Suche nach k1 ist in v2 gescheitert (−0,12). Für fremde Handys offen |
