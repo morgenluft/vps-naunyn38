@@ -182,6 +182,38 @@ function pnp(obj, img, n, fpx, w, h, iters, thr) {
     return { ok: ok && inl.rows >= 6, n: inl.rows, rv: Array.from(rv.data64F || []), tv: Array.from(tv.data64F || []), inl: Array.from(inl.data32S || []) };
   } finally { [O, I, K, dist, rv, tv, inl].forEach(m => { if (m) m.delete(); }); }
 }
+// Kameraposition (lokaler Rahmen) aus Rodrigues-Vektor rv und Translation tv: c = -Rᵀt
+function camC(rv, tv) {
+  const th = Math.hypot(rv[0], rv[1], rv[2]);
+  if (!(th > 1e-12)) return [-tv[0], -tv[1], -tv[2]];
+  const k0 = rv[0]/th, k1 = rv[1]/th, k2 = rv[2]/th, c = Math.cos(th), s = Math.sin(th), v = 1 - c;
+  const R = [c + k0*k0*v, k0*k1*v - k2*s, k0*k2*v + k1*s,
+             k1*k0*v + k2*s, c + k1*k1*v, k1*k2*v - k0*s,
+             k2*k0*v - k1*s, k2*k1*v + k0*s, c + k2*k2*v];
+  return [0, 1, 2].map(j => -(R[j]*tv[0] + R[3+j]*tv[1] + R[6+j]*tv[2]));
+}
+// Panorama-Abgleich (ab 3.8): Panorama-Merkmale (map_src.bin == PANO) liegen gegenüber dem Rundgang leicht verkippt
+// (unter der Rundgang-Pose ~15 px zu hoch im Bild). Zusammen mit fernen Fassadenpunkten kann das die Pose ~0,5 m nach
+// oben ziehen. Daher: erst nur Rundgang-Paare. Ergibt das >= PANO_MIN Inlier und eine plausible Höhe, wird die Pose aus
+// allen Paaren nur genommen, wenn sie mindestens so viele Inlier hat und höchstens PANO_TOL m von der Rundgang-Pose liegt
+// (an der Markierung genauer, weil das Panorama dort die meisten Punkte trägt); sonst gilt die Rundgang-Pose.
+// Rundgang zu schwach: alle Paare wie bisher. Getrennt wird nur ab PANO_SPLIT Panorama-Paaren (sonst ein PnP wie bisher).
+// Verglichen werden die rohen EPNP-Posen (vor dem Verfeinern), wie in karten_vergleich.py --panorama vergleich.
+const PANO_MIN = 25, PANO_TOL = 0.3, PANO_SPLIT = 5;
+function hoeheOk(r) { const y = camC(r.rv, r.tv)[1]; return y > 0.3 && y < 3.2; }
+function pnpWahl(sets, fpx, w, h, iters, thr) {
+  const alle = sets[sets.length - 1];
+  if (sets.length > 1 && sets[0].n >= 15) {
+    const rr = pnp(sets[0].obj, sets[0].img, sets[0].n, fpx, w, h, iters, thr);
+    if (rr.ok && rr.n >= PANO_MIN) { const cr = camC(rr.rv, rr.tv);
+      if (cr[1] > 0.3 && cr[1] < 3.2) {
+        const ra = pnp(alle.obj, alle.img, alle.n, fpx, w, h, iters, thr);
+        if (ra.ok && ra.n >= rr.n) { const ca = camC(ra.rv, ra.tv);
+          if (Math.hypot(ca[0]-cr[0], ca[1]-cr[1], ca[2]-cr[2]) <= PANO_TOL) return { r: ra, s: alle, wahl: 2 }; }
+        return { r: rr, s: sets[0], wahl: 0 }; } }
+  }
+  return { r: pnp(alle.obj, alle.img, alle.n, fpx, w, h, iters, thr), s: alle, wahl: 1 };
+}
 self.onmessage = async (e) => {
   const m = e.data;
   try {
@@ -200,7 +232,7 @@ self.onmessage = async (e) => {
     } else if (m.type === 'q') {
       const t0 = performance.now();
       const sub = subset(m.prior), idx = sub.idx;
-      const obj = [], img = [], hams = []; let pairs = 0;
+      const obj = [], img = [], hams = [], objR = [], imgR = []; let pairs = 0;
       let im = null, g = null, kp = null, de = null, none = null, Dm = null, own = false;
       try {
         im = cv.matFromImageData(m.img); g = new cv.Mat(); cv.cvtColor(im, g, cv.COLOR_RGBA2GRAY);
@@ -227,6 +259,7 @@ self.onmessage = async (e) => {
                 if (b && !(a.distance < 0.8 * b.distance)) continue;
                 const p = kp.get(a.queryIdx).pt;
                 obj.push(X[ja*3], X[ja*3+1], X[ja*3+2]); img.push(p.x, p.y); hams.push(a.distance); pairs++;
+                if (SRC && SRC[ja] !== PANO) { objR.push(X[ja*3], X[ja*3+1], X[ja*3+2]); imgR.push(p.x, p.y); }
               } finally { mv.delete(); }
             }
           } finally { mm.delete(); }
@@ -236,21 +269,28 @@ self.onmessage = async (e) => {
         [im, g, kp, de, none].forEach(x => { if (x) x.delete(); });
       }
       const W = m.img.width, H = m.img.height;
+      // Paarmengen in Reihenfolge: nur Rundgang (falls map_src.bin da ist und Panorama-Paare vorkommen), dann alle
+      const nR = objR.length / 3, alle = { obj, img, n: pairs, pano: 1 };
+      const sets = SRC && pairs - nR >= PANO_SPLIT ? [{ obj: objR, img: imgR, n: nR, pano: 0 }, alle] : [alle];
       let fn = m.fn, cal = null;
       if (pairs >= 15 && (m.calib || !fn)) {
-        let best = { n: -1, fn: 1.3 };
-        for (let f = 0.9; f <= 2.2; f *= 1.04) { const r = pnp(obj, img, pairs, f*W, W, H, 150, 4.0); if (r.ok && r.n > best.n) best = { n: r.n, fn: f }; }
-        let fine = { n: -1, fn: best.fn };
-        for (let s = 0.95; s <= 1.051; s += 0.01) { const r = pnp(obj, img, pairs, best.fn*s*W, W, H, 300, 3.0); if (r.ok && r.n > fine.n) fine = { n: r.n, fn: best.fn*s }; }
-        if (fine.n >= 25) { fn = fine.fn; cal = fn; }
+        for (const st of sets) { if (st.n < 15) continue;
+          let best = { n: -1, fn: 1.3 };
+          for (let f = 0.9; f <= 2.2; f *= 1.04) { const r = pnp(st.obj, st.img, st.n, f*W, W, H, 150, 4.0); if (r.ok && r.n > best.n) best = { n: r.n, fn: f }; }
+          let fine = { n: -1, fn: best.fn, r: null };
+          for (let s = 0.95; s <= 1.051; s += 0.01) { const r = pnp(st.obj, st.img, st.n, best.fn*s*W, W, H, 300, 3.0); if (r.ok && r.n > fine.n) fine = { n: r.n, fn: best.fn*s, r }; }
+          // Rundgang-Kalibrierung nur mit plausibler Höhe annehmen (wie pnpWahl); sonst nächste Paarmenge
+          if (fine.n >= 25 && (st === sets[sets.length - 1] || hoeheOk(fine.r))) { fn = fine.fn; cal = fn; break; }
+        }
       }
       hams.sort((x, y) => x - y);
       let out = { type: 'res', id: m.id, pairs, ok: false, ms: 0, fn, cal, hamMed: hams.length ? hams[hams.length >> 1] : NaN };
       if (pairs >= 15 && fn) {
-        const r = pnp(obj, img, pairs, fn*W, W, H, 400, 4.0);
+        const { r, s: st, wahl } = pnpWahl(sets, fn*W, W, H, 400, 4.0);
+        if (sets.length > 1) out.pnpSet = wahl; // 0 nur Rundgang, 1 Rückfall alle Paare, 2 alle Paare (passt zum Rundgang)
         if (r.ok) {
           // Verfeinern auf den passenden Punkten
-          const O = [], I = []; for (const k of r.inl) { O.push(obj[k*3], obj[k*3+1], obj[k*3+2]); I.push(img[k*2], img[k*2+1]); }
+          const O = [], I = []; for (const k of r.inl) { O.push(st.obj[k*3], st.obj[k*3+1], st.obj[k*3+2]); I.push(st.img[k*2], st.img[k*2+1]); }
           // WASM-Speicher: jedes Mat in finally freigeben, auch wenn solvePnP/Rodrigues eine Ausnahme wirft
           let Om = null, Im = null, K = null, dist = null, rv = null, tv = null, Rm = null;
           try {
@@ -585,7 +625,7 @@ function vps(opts = {}) {
 }
 function solve(m, c) {
   const rec = { time: new Date().toISOString(), ok: false, pairs: m.pairs || 0, inliers: m.inliers || 0, reproj: m.reproj ?? NaN, errBefore: NaN, posJump: NaN,
-    rate: S.hist.length ? sensorRate(c.tcap - S.lag) : NaN, lag: S.lag, sensor: !!c.Rs, applied: S.apply, warmup: S.sinceReset < 2, subset: m.subset, subsetArt: m.subsetArt, ms: 0 };
+    rate: S.hist.length ? sensorRate(c.tcap - S.lag) : NaN, lag: S.lag, sensor: !!c.Rs, applied: S.apply, warmup: S.sinceReset < 2, subset: m.subset, subsetArt: m.subsetArt, pnpSet: m.pnpSet, ms: 0 };
   if (m.type === 'err') { rec.error = m.msg; S.last = rec; S.log.push(rec); return; }
   if (m.cal) { S.focalNorm = m.cal; S.fests = []; S.festDone = false; msg(`Bildwinkel grob: ${hfov().toFixed(1)}° – wird verfeinert`); }
   if (m.ok && m.fest && m.inliers >= 40 && m.reproj <= 3) {
@@ -797,7 +837,7 @@ function drawHud(R, c) {
   const f2 = v => isFinite(v) ? v.toFixed(2) : '–';
   const lines = [
     R && c ? `Geortet · Abgleich vor ${ago}` : 'Suche Position … auf Fassaden richten',
-    `Punkte: ${L.inliers ?? 0} passend von ${L.pairs ?? 0}${L.subset ? ` (Karte ${L.subset}${L.subsetArt === 2 ? ', Sicht' : ''})` : ''} · ${L.ms ? L.ms.toFixed(0) + ' ms' : ''}${L.reject ? ' · verworfen' : ''}${L.weak ? ' · schwach' : ''}${S.nfeat > 1000 ? ' · 2000 Merkmale' : ''}`,
+    `Punkte: ${L.inliers ?? 0} passend von ${L.pairs ?? 0}${L.subset ? ` (Karte ${L.subset}${L.subsetArt === 2 ? ', Sicht' : ''})` : ''} · ${L.ms ? L.ms.toFixed(0) + ' ms' : ''}${L.reject ? ' · verworfen' : ''}${L.weak ? ' · schwach' : ''}${L.pnpSet === 0 ? ' · ohne Panorama' : ''}${S.nfeat > 1000 ? ' · 2000 Merkmale' : ''}`,
   ];
   if (c) lines.push(`Position: x ${c[0].toFixed(1)} · z ${c[2].toFixed(1)} · Höhe ${c[1].toFixed(2)} m · zur Markierung ${Math.hypot(c[0] - S.marker[0], c[2] - S.marker[2]).toFixed(1)} m`);
   lines.push(`Fehler vor Korrektur: ${f2(L.errBefore)}° · Rückprojektion: ${f2(L.reproj)} px · Positionssprung: ${f2(L.posJump)} m`);
@@ -829,7 +869,7 @@ $('bCal').onclick = () => { dropPending(); S.fests = []; S.festDone = false; vps
 $('bHide').onclick = () => { $('bar').style.display = 'none'; $('menuBtn').style.display = 'block'; };
 $('menuBtn').onclick = () => { $('bar').style.display = 'flex'; $('menuBtn').style.display = 'none'; };
 function download(name, text, type) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
-const CSV_COLS = ['time','ok','pairs','inliers','reproj','px','py','pz','distMarker','posJump','errBefore','rate','lag','yaw','pitch','focalNorm','sensor','applied','warmup','snap','subset','ms','reject','fest','posHeld','posSnap','weak','nfeat','version','cvUrl','hamMed','dtPos','yHeld','subsetArt','gyro','fps','gyroOff','gRate','oRate'];
+const CSV_COLS = ['time','ok','pairs','inliers','reproj','px','py','pz','distMarker','posJump','errBefore','rate','lag','yaw','pitch','focalNorm','sensor','applied','warmup','snap','subset','ms','reject','fest','posHeld','posSnap','weak','nfeat','version','cvUrl','hamMed','dtPos','yHeld','subsetArt','pnpSet','gyro','fps','gyroOff','gRate','oRate'];
 function csvOf(log) { return [CSV_COLS.join(';')].concat(log.map(r => CSV_COLS.map(k => { const v = r[k]; return typeof v === 'number' ? (isFinite(v) ? v.toFixed(3).replace('.', ',') : '') : (v ?? ''); }).join(';'))).join('\n'); }
 function csvName(log) { const t = (log[0] && log[0].time) || new Date().toISOString(); return `vps3-protokoll-${t.slice(0,19).replace(/:/g,'-')}.csv`; }
 $('bCsv').onclick = () => download(csvName(S.log), csvOf(S.log), 'text/csv');

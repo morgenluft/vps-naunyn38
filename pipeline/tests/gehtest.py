@@ -37,7 +37,7 @@ async def main(a):
             while time.time() - t0 < a.sekunden:
                 await pg.wait_for_timeout(1000)
                 track.append(await pg.evaluate("__S.pos ? __S.pos.map(v=>+v.toFixed(3)) : null"))
-            log = await pg.evaluate("__S.log.map(r=>({ok:r.ok,weak:!!r.weak,held:!!r.posHeld,sub:r.subset,art:r.subsetArt,snap:!!r.posSnap,yheld:!!r.yHeld,y:r.py,inl:r.inliers,pairs:r.pairs,ms:Math.round(r.ms),p:r.ok?[r.px,r.py,r.pz]:null}))")
+            log = await pg.evaluate("__S.log.map(r=>({ok:r.ok,weak:!!r.weak,held:!!r.posHeld,sub:r.subset,art:r.subsetArt,snap:!!r.posSnap,yheld:!!r.yHeld,pset:r.pnpSet,y:r.py,inl:r.inliers,pairs:r.pairs,ms:Math.round(r.ms),p:r.ok?[r.px,r.py,r.pz]:null}))")
             st = await pg.evaluate("__st")
             os.makedirs(a.out, exist_ok=True); ziel = os.path.join(a.out, f'geh_{a.name}.json')
             json.dump({'track': track, 'log': log, 'errs': errs, 'frames': st['n'], 'steps': st['steps']}, open(ziel, 'w'))
