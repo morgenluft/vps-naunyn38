@@ -37,3 +37,4 @@ daten/bilder/rundgang_2fps/*
 !daten/bilder/rundgang_2fps/w_0120.jpg
 # Lokale ZIP-Archive ignorieren
 *.zip
+testergebnisse/
