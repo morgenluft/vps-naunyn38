@@ -21,6 +21,13 @@ Vorwissen (ab v3.6, --vorwissen): wie im Browser bei bekannter Position nur eine
   Vorwissen wird simuliert: Rundgang = Sollpose (Nachbarbilder) mit 1 m seitlichem Versatz und 5° Drehfehler
   (fester Zufall); Markierung = Lage aus dem Abgleich des klaren Bildes ohne Vorwissen, 1 m / 5° versetzt.
   Bilder ohne Vorwissen (Markierung nicht geortet) werden mit der ganzen Karte abgeglichen.
+--panorama (ab 3.8): Umgang mit Panorama-Merkmalen (map_src.bin == src_pano) beim PnP.
+  alle       wie bisher: alle Paare in einem PnP-RANSAC
+  rueckfall  erst nur Rundgang-Paare; Panorama-Paare nur, wenn das unter 25 Inlier (oder Höhe unplausibel) ergibt
+  vergleich  Rundgang-Pose und Pose aus allen Paaren; die gemischte nur, wenn sie <= 0,3 m von der Rundgang-Pose liegt
+             (sonst Rundgang; Rundgang unter 25 Inlier -> alle wie bisher)
+  pruefen    wie rueckfall, danach Panorama-Paare dazunehmen, die unter der Rundgang-Pose <= 4 px passen, und verfeinern
+--je-bild DATEI: Ergebnis je Bild als CSV (Karte, Modus, Vorwissen, Panorama, Bildsatz, gestört, Bild, x, y, z, Fehler, Inlier, Weg).
 --breite 540: Abfragebild wie im Browser auf diese Breite verkleinert (Standard 720 = Originalbreite).
 Ergebnisse bitte als Tabelle in den Pull Request schreiben (siehe CLAUDE.md, Zusammenarbeit).
 """
@@ -92,6 +99,8 @@ def main():
     ap.add_argument('--vorwissen', nargs='+', default=['ohne'], choices=['ohne', 'kegel80', 'kegel40', 'sicht80', 'sicht40'])
     ap.add_argument('--sicht-radius', type=float, default=6.0); ap.add_argument('--sicht-winkel', type=float, default=60.0)
     ap.add_argument('--breite', nargs='+', type=int, default=[720])
+    ap.add_argument('--panorama', nargs='+', default=['alle'], choices=['alle', 'rueckfall', 'vergleich', 'pruefen'])
+    ap.add_argument('--je-bild', default=None)
     a = ap.parse_args()
     W = a.arbeit
     fr = json.load(open(os.path.join(W, 'frame.json'))); T, Mw = to_local_fn(fr); fwd = {}
@@ -115,27 +124,67 @@ def main():
             'm': ([(int(os.path.basename(f)[:3]), f) for f in sorted(glob.glob(os.path.join(W, 'qd', '*.jpg')))], lambda qi: mk)}
     orb = cv2.ORB_create(1000); bf = cv2.BFMatcher(cv2.NORM_HAMMING)
 
-    def orte(img, D, X, mode, idx, Kb):
+    def roh_c(rv, tv):
+        R, _ = cv2.Rodrigues(rv); return (-R.T @ tv).ravel()
+
+    def pnp_ransac(obj, ip, Kb, roh=None):
+        """roh: Liste, bekommt die Kameraposition der rohen EPNP-Pose (vor dem Verfeinern) angehängt."""
+        if len(obj) < 15: return None
+        good, rv, tv, il = cv2.solvePnPRansac(obj, ip, Kb, dist, iterationsCount=400, reprojectionError=4.0, flags=cv2.SOLVEPNP_EPNP)
+        if not good or il is None or len(il) < 25: return None
+        il = il[:, 0]
+        if roh is not None: roh.append(roh_c(rv, tv))
+        good, rv, tv = cv2.solvePnP(obj[il], ip[il], Kb, dist, rv, tv, True, cv2.SOLVEPNP_ITERATIVE)
+        R, _ = cv2.Rodrigues(rv); c = (-R.T @ tv).ravel()
+        if not (0.3 < c[1] < 3.2): return None
+        return rv, tv, R, c, il
+
+    def orte(img, D, X, mode, idx, Kb, pano=None, art='alle'):
+        """pano: bool-Maske je Kartenpunkt (Panorama-Merkmal) oder None. Rückgabe (Paare, (c, fw, inlier, weg) oder None)."""
         kp, de = orb.detectAndCompute(img, None)
         if de is None: return 0, None
         mm = match(bf, de, D, X, mode, idx)
         if len(mm) < 15: return len(mm), None
-        obj = X[[j for _, j in mm]]; ip = np.array([kp[i].pt for i, _ in mm])
-        good, rv, tv, il = cv2.solvePnPRansac(obj, ip, Kb, dist, iterationsCount=400, reprojectionError=4.0, flags=cv2.SOLVEPNP_EPNP)
-        if not good or il is None or len(il) < 25: return len(mm), None
-        good, rv, tv = cv2.solvePnP(obj[il[:, 0]], ip[il[:, 0]], Kb, dist, rv, tv, True, cv2.SOLVEPNP_ITERATIVE)
-        R, _ = cv2.Rodrigues(rv); c = (-R.T @ tv).ravel()
-        if not (0.3 < c[1] < 3.2): return len(mm), None
-        return len(mm), (c, R[2], len(il))
+        js = np.array([j for _, j in mm]); obj = X[js]; ip = np.array([kp[i].pt for i, _ in mm])
+        if art != 'alle' and pano is not None and pano[js].sum() >= 5:  # wie PANO_SPLIT im Worker
+            ir = np.nonzero(~pano[js])[0]; roh_r = []
+            r = pnp_ransac(obj[ir], ip[ir], Kb, roh_r)
+            if r is not None:
+                rv, tv, R, c, il = r
+                if art == 'rueckfall': return len(mm), (c, R[2], len(il), 'rundgang')
+                if art == 'vergleich':
+                    # wie pnpWahl() im Worker: rohe EPNP-Posen vergleichen, gemischte Pose braucht mindestens so viele Inlier
+                    roh_a = []; ra = pnp_ransac(obj, ip, Kb, roh_a)
+                    if ra is not None and len(ra[4]) >= len(il) and np.linalg.norm(roh_a[0] - roh_r[0]) <= 0.3: return len(mm), (ra[3], ra[2][2], len(ra[4]), 'gemischt')
+                    return len(mm), (c, R[2], len(il), 'rundgang')
+                ipn = np.nonzero(pano[js])[0]
+                if len(ipn):
+                    pr, _ = cv2.projectPoints(obj[ipn], rv, tv, Kb, dist)
+                    zc = (obj[ipn] @ R.T + tv.ravel())[:, 2]
+                    okp = ipn[(np.linalg.norm(pr[:, 0] - ip[ipn], axis=1) <= 4.0) & (zc > 0)]
+                else: okp = ipn
+                sel = np.concatenate([ir[il], okp])
+                _, rv2, tv2 = cv2.solvePnP(obj[sel], ip[sel], Kb, dist, rv.copy(), tv.copy(), True, cv2.SOLVEPNP_ITERATIVE)
+                R2, _ = cv2.Rodrigues(rv2); c2 = (-R2.T @ tv2).ravel()
+                return len(mm), (c2, R2[2], len(sel), f'rundgang+{len(okp)}p')
+        r = pnp_ransac(obj, ip, Kb)
+        if r is None: return len(mm), None
+        return len(mm), (r[3], r[2][2], len(r[4]), 'alle' if art == 'alle' else 'rueckfall')
 
     zeige_vw = a.vorwissen != ['ohne'] or a.breite != [720]
-    print('| Karte | Merkmale | Modus | ' + ('Vorwissen | Breite | Kandidaten | ' if zeige_vw else '') + 'Bilder | Bild | geortet | Paare | Inlier | Median m | p90 m | max m | ms/Bild |')
-    print('|---|---|---|' + ('---|---|---|' if zeige_vw else '') + '---|---|---|---|---|---|---|---|---|')
+    zeige_pa = a.panorama != ['alle']
+    print('| Karte | Merkmale | Modus | ' + ('Vorwissen | Breite | Kandidaten | ' if zeige_vw else '') + ('Panorama | Rückfall | ' if zeige_pa else '') + 'Bilder | Bild | geortet | Paare | Inlier | Median m | p90 m | max m | ms/Bild |')
+    print('|---|---|---|' + ('---|---|---|' if zeige_vw else '') + ('---|---|' if zeige_pa else '') + '---|---|---|---|---|---|---|---|---|')
+    jb = open(a.je_bild, 'w', encoding='utf-8') if a.je_bild else None
+    if jb: jb.write('karte;modus;vorwissen;panorama;satz;gestoert;bild;x;y;z;fehler;inlier;weg\n')
     for spec in a.karte:
         name, d = spec.split('=', 1)
         D = np.fromfile(os.path.join(d, 'map_desc.bin'), np.uint8).reshape(-1, 32)
         X = np.fromfile(os.path.join(d, 'map_xyz.bin'), '<f4').reshape(-1, 3).astype(np.float64)
-        vis = None
+        vis = None; pano = None
+        if zeige_pa:
+            mp = json.load(open(os.path.join(d, 'map_meta.json'), encoding='utf-8')).get('src_pano', 65535)
+            pano = np.fromfile(os.path.join(d, 'map_src.bin'), '<u2') == mp
         if any(v.startswith('sicht') for v in a.vorwissen):
             meta = json.load(open(os.path.join(d, 'map_meta.json'), encoding='utf-8'))
             src = np.fromfile(os.path.join(d, 'map_src.bin'), '<u2').astype(np.int64)
@@ -153,13 +202,14 @@ def main():
                         c0, f0 = (mk, res[1]) if res else (None, None)
                     prio[(s, qi)] = (versetze(c0, rp, 1.0), drehe(f0, rp, 5.0)) if c0 is not None and f0 is not None else (None, None)
         for mode in a.modus:
+         for pa in a.panorama:
           for vw in a.vorwissen:
             for bw in a.breite:
               sc = bw / 720.0; Kb = K.copy(); Kb[:2] *= sc
               for s in a.set:
                 files, gtf = sets[s]
                 for deg in ([False] if a.nur_klar else [False, True]):
-                    rng = np.random.default_rng(1); ok = 0; errs = []; inl = []; prs = []; subs = []; t0 = time.time()
+                    rng = np.random.default_rng(1); ok = 0; errs = []; inl = []; prs = []; subs = []; nrf = 0; t0 = time.time()
                     for qi, fn in files:
                         img = cv2.imread(fn, 0)
                         if deg: img = degrade(img, rng)
@@ -168,15 +218,19 @@ def main():
                         half = np.arctan(np.hypot(0.5, 0.5 * img.shape[0] / img.shape[1]) / (Kb[0, 0] / img.shape[1])) + np.radians(10)
                         idx = teilmenge(vw, X, vis, c0, f0, half, a.sicht_radius, a.sicht_winkel)
                         subs.append(len(D) if idx is None else len(idx))
-                        n, res = orte(img, D, X, mode, idx, Kb); prs.append(n)
-                        if res is None: continue
-                        c = res[0]; ok += 1; inl.append(res[2]); g = gtf(qi)
+                        n, res = orte(img, D, X, mode, idx, Kb, pano, pa); prs.append(n)
+                        if res is None:
+                            if jb: jb.write(f"{name};{mode};{vw};{pa};{s};{int(deg)};{qi};;;;;0;\n")
+                            continue
+                        c = res[0]; ok += 1; inl.append(res[2]); g = gtf(qi); nrf += res[3] == 'rueckfall'
                         if g is not None: errs.append(np.linalg.norm(c - g))
+                        if jb: jb.write(f"{name};{mode};{vw};{pa};{s};{int(deg)};{qi};{c[0]:.3f};{c[1]:.3f};{c[2]:.3f};{np.linalg.norm(c - g) if g is not None else float('nan'):.3f};{res[2]};{res[3]}\n")
                     e = np.array(errs); f3 = lambda v: f'{v:.2f}' if len(e) else '–'
-                    print(f"| {name} | {len(D)} | {mode} | " + (f"{vw} | {bw} | {int(np.median(subs))} | " if zeige_vw else '') +
+                    print(f"| {name} | {len(D)} | {mode} | " + (f"{vw} | {bw} | {int(np.median(subs))} | " if zeige_vw else '') + (f"{pa} | {nrf} | " if zeige_pa else '') +
                           f"{'Rundgang' if s == 'q' else 'Markierung'} | {'gestört' if deg else 'klar'} | {ok}/{len(files)} | "
                           f"{int(np.median(prs)) if prs else 0} | {int(np.median(inl)) if inl else 0} | {f3(np.median(e) if len(e) else 0)} | "
                           f"{f3(np.percentile(e, 90) if len(e) else 0)} | {f3(e.max() if len(e) else 0)} | {round((time.time() - t0) / len(files) * 1000)} |", flush=True)
+    if jb: jb.close()
 
 if __name__ == '__main__':
     main()
