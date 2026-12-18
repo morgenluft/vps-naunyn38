@@ -57,9 +57,17 @@ Am Projekt arbeiten mehrere KI-Modelle (z. B. Claude, Gemini) nacheinander. Sie 
 - **Nie** über den Share-Connector (`publish_page`) die Seite `vps` überschreiben: Das ersetzt den ganzen Ordner und löscht `opencv.js` sowie die Vorschauen `pr-N/`.
 
 ## Aktueller Stand & Nächste Prioritäten (Status)
-- Basis: Version 3.3 (Stand 11.12.2026), siehe `docs/01_Architektur.md` bis `docs/05_Offene_Punkte_und_Ideen.md`.
-- Top-Baustellen für v3.4:
-  1. Doppeltes Laden von `opencv.js` im Hauptthread entfernen (`window.cv` ungenutzt).
-  2. Lowe-Ratio-Test im Worker räumlich entkoppeln (`knnMatch` k=6, Mindestabstand 0,25 m zwischen bestem und zweitbestem 3D-Punkt gegen Duplikat-Selbstblockade).
-  3. `posHeld`-Blockade beim normalen Gehen sowie `capT`-Erkennung (`meta.captureTime`) beheben.
-  4. iOS-Safari-Kompatibilität (`<video>` im DOM, IndexedDB als `ArrayBuffer`, `createImageBitmap`-Fallback, lokales `/opencv.js` als Standard).
+- Stand 16.12.2026: `main` = **v3.6**; **v3.7** liegt als PR #8 (`feat/v3.7-tracking-und-takt`) zur Zweitprüfung und zum Feldtest bereit.
+- Grundlagen: `docs/01_Architektur.md` bis `docs/05_Offene_Punkte_und_Ideen.md` (Stand v3.3; spätere Änderungen stehen in den PR-Texten #2, #6, #7, #8).
+- Erledigt seit v3.3:
+  - v3.4 (#2): räumlicher Ratio-Test (`knnMatch` k=6, 0,25 m), `posHeld`/`capT` repariert, iOS-Grundlagen (`<video>` im DOM, IndexedDB als `ArrayBuffer`, `createImageBitmap`-Fallback, lokales `opencv.js`), OpenCV nur noch im Worker.
+  - v3.5 (#6): saubere App-Rückkehr, Sprung-Schutz (`speedOk`), weiche Höhe, Protokolle je Seitenpfad.
+  - v3.6 (#7): Sichtbarkeits-Filter (`map_src.bin`, `meta.cams`, Kameras ≤ 6 m / ±60°), `?vis=0`, `?qw=540`; `karten_vergleich.py --vorwissen/--breite`; PR-Vorschau mit eigenen Kartendaten.
+  - v3.7 (#8, offen): Takt-Fehler behoben (400/900/500 ms), weiches Nachführen der Anzeige (τ 0,16 s), direktes Gyroskop (`devicemotion`, `?gyro=0`), gemerkter Lag, `festim` aus bei stabilem Bildwinkel, WASM-`try/finally`.
+- Offene Punkte / nächste Prioritäten:
+  1. Feldtest v3.7 am Platz: Standard gegen `&gyro=0` (CSV-Spalten `gyro`, `lag`, `errBefore`, `fps`); danach PR #8 übernehmen oder nachbessern.
+  2. iPhone/iOS Safari im Feld testen (Bewegungsfreigabe, `cam.play()` nach App-Wechsel, Gyroskop).
+  3. Ausreißer mit Vorwissen (z. B. Markierungsbild 8,7 m in `karten_vergleich.py`) untersuchen; Abfragebreite 540 px nach Feldtest entscheiden.
+  4. Weiche Höhenführung prüfen: Unterschiede knapp unter 0,35 m werden nur langsam nachgeführt (im Gehtest bis 0,39 m Anzeige-Abweichung).
+  5. PR #4 (Kartenvariante B) ist nachrangig offen und müsste auf den aktuellen Stand gebracht werden.
+  6. FTP-Deploy läuft mit `ssl:verify-certificate no` – später absichern.
