@@ -79,9 +79,13 @@ const DATA_URL = Q.get('data') || '/vps-daten/';
 // ?gyro=0: kein direktes Gyroskop (devicemotion), nur deviceorientation wie bis 3.6
 const GYRO_ON = Q.get('gyro') !== '0';
 const VIS_ON = Q.get('vis') !== '0', QW = Math.max(320, Math.min(1280, +Q.get('qw') || 720));
-const VERSION = '3.7';
-// Abgleich-Takt (ms): Suche ohne Ortung, normal, schnell (Sichtbarkeits-Filter griff und der letzte Abgleich war flott)
-const VPS_INT_SEARCH = 400, VPS_INT = 900, VPS_INT_FAST = 500;
+const VERSION = '3.7.1';
+// Abgleich-Takt (ms): Suche ohne Ortung, normal, schnell (Sichtbarkeits-Filter griff und der letzte Abgleich war flott).
+// Flott = unter FAST_MS, beim Gehen unter FAST_MS_GEHEN (langsamere Geräte/Browser brauchen ~600–700 ms, Feldtest 18.12.)
+const VPS_INT_SEARCH = 400, VPS_INT = 900, VPS_INT_FAST = 500, FAST_MS = 600, FAST_MS_GEHEN = 750;
+// Gehen: Schritt zur Zielposition >= WALK_STEP m bei starkem Fix wird zu WALK_R übernommen statt 0,35
+// (Stehen: Fix-Streuung < 0,15 m; Gehen ~0,8 m/s: 0,5–0,9 m je Abgleich, Feldtest 18.12.)
+const WALK_STEP = 0.3, WALK_R = 0.8;
 const DRAW_TAU = 0.16;   // s: Zeitkonstante, mit der die Anzeige dem Zielzustand folgt
 const DEG = Math.PI / 180;
 const IDB_KEY = 'naunyn38-karte-v3';
@@ -452,7 +456,8 @@ function pushSensor(t, Rraw) {
   S.hist.push({ t, R }); while (S.hist.length && S.hist[0].t < t - 30000) S.hist.shift();
 }
 function evT(e) { let t = e.timeStamp; if (!(t > 0) || Math.abs(t - performance.now()) > 5000) t = performance.now(); return t; }
-// Direktes Gyroskop (ab 3.7): devicemotion.rotationRate (°/s, Geräteachsen: alpha um z, beta um x, gamma um y) wird
+// Direktes Gyroskop (ab 3.7): devicemotion.rotationRate (°/s, Geräteachsen x rechts, y oben, z aus dem Bildschirm;
+// alpha um x, beta um y, gamma um z – W3C §6.3.2, Chromium/WebKit/Gecko gleich; bis 3.7.0 fälschlich alpha um z) wird
 // aufintegriert und liefert den Verlauf mit hoher Rate und wenig Verzögerung. deviceorientation zieht die Lage nur sehr
 // sanft nach (Drift/Schwerkraft), und nur bei ruhiger Drehung (sonst brächte seine Verzögerung einen Versatz zurück).
 // Weicht das Gyroskop stark ab (z. B. falsche Einheit), fällt die Seite auf reines deviceorientation zurück.
@@ -470,7 +475,10 @@ async function startSensor() {
     const a = e.alpha*DEG, b = e.beta*DEG, g = e.gamma*DEG;
     const ca = Math.cos(a), sa = Math.sin(a), cb = Math.cos(b), sb = Math.sin(b), cg = Math.cos(g), sg = Math.sin(g);
     const Ro = M.mul(M.mul([ca,-sa,0, sa,ca,0, 0,0,1], [1,0,0, 0,cb,-sb, 0,sb,cb]), [cg,0,sg, 0,1,0, -sg,0,cg]);
-    S.Ro = Ro;
+    // Diagnose (CSV oRate): Drehrate aus deviceorientation, zum Vergleich mit dem Betrag von rotationRate (gRate)
+    const tO = evT(e);
+    if (S.Ro && S.oT && tO - S.oT > 5) { const w = M.angle(S.Ro, Ro) / ((tO - S.oT) / 1000); if (isFinite(w)) S.oRateMax = Math.max(S.oRateMax || 0, w); }
+    S.oT = tO; S.Ro = Ro;
     if (S.gyro && S.Rg && performance.now() - S.lastGyroT < 300) {
       // deviceorientation hinkt 100–160 ms hinterher: bei schnellem Schwenken ist ein großer Abstand normal -> Schwelle mitwachsen lassen
       const dev = M.angle(S.Rg, Ro);
@@ -483,13 +491,15 @@ async function startSensor() {
     S.Rg = Ro; pushSensor(evT(e), Ro);      // ohne Gyroskop: wie bis 3.6
   });
   if (GYRO_ON) window.addEventListener('devicemotion', e => {
-    const r = e.rotationRate; if (S.gyroOff || !S.Ro || !r || r.alpha == null || r.beta == null || r.gamma == null) return;
+    const r = e.rotationRate; if (!r || r.alpha == null || r.beta == null || r.gamma == null) return;
+    S.gRateMax = Math.max(S.gRateMax || 0, Math.hypot(r.alpha, r.beta, r.gamma));   // Diagnose (CSV gRate), auch nach Rückfall
+    if (S.gyroOff || !S.Ro) return;
     const t = evT(e);
     if (!S.gyro || !S.Rg || t <= S.gT || t - S.gT > 200) {   // Start oder Lücke: an deviceorientation anknüpfen
       S.Rg = S.Ro; S.gT = t; S.lastGyroT = performance.now(); if (!S.gyro) setGyro(true); return; }
     const dt = (t - S.gT) / 1000; S.gT = t;
     S.gRate = Math.hypot(r.alpha, r.beta, r.gamma);
-    S.Rg = M.mul(S.Rg, M.rotv([r.beta*DEG*dt, r.gamma*DEG*dt, r.alpha*DEG*dt]));
+    S.Rg = M.mul(S.Rg, M.rotv([r.alpha*DEG*dt, r.beta*DEG*dt, r.gamma*DEG*dt]));
     S.lastGyroT = performance.now(); pushSensor(t, S.Rg);
   });
 }
@@ -617,7 +627,11 @@ function solve(m, c) {
       };
       if (!S.pos || now - S.lastFix > 6000) { S.pos = pos; S.lastPosT = now; S.candY = null; S.drawSnap = true; }
       else if (rec.posJump < 1.0) {
-        const r = weak ? 0.2 : 0.35;
+        // Gehen: starker Fix mit deutlichem Schritt -> weitgehend übernehmen (sonst Sägezahn aus 35-%-Schritten und Sprüngen);
+        // die Anzeige glättet ohnehin noch (DRAW_TAU)
+        const geh = !weak && m.inliers >= 40 && m.reproj <= 2.0 && rec.posJump >= WALK_STEP;
+        if (geh) S.walkT = now;
+        const r = weak ? 0.2 : geh ? WALK_R : 0.35;
         S.pos = [S.pos[0] + r * (pos[0] - S.pos[0]), newY(0.12), S.pos[2] + r * (pos[2] - S.pos[2])]; S.lastPosT = now;
       } else {
         // Sprung >= 1 m: Gehgeschwindigkeit mit gedeckelter Zeit (max. 3 s), viele Inlier, Drehung passt zum Sensor
@@ -625,8 +639,12 @@ function solve(m, c) {
         const sensorOk = !isFinite(rec.errBefore) || rec.errBefore < 5;
         // ab 3.7 auch mit etwas weniger Punkten, wenn Rückprojektion und Sensor-Drehung gut passen (Gehen)
         const strong = (m.inliers >= 40 && m.reproj <= 2.5) || (m.inliers >= 30 && m.reproj <= 2.0 && isFinite(rec.errBefore) && rec.errBefore < 4);
-        const speedOk = strong && sensorOk && rec.posJump / Math.max(0.4, dtPos) <= 2.2;
+        // ab 3.7.1: Sprung mit deutlich anderer Höhe nicht sofort (Gehtest: Einzelfix y 2,97 statt 1,3 m übernommen,
+        // danach 6 s Suche am falschen Ort); bestätigt ihn der nächste Abgleich (candOk), gilt er trotzdem
+        const dyOk = Math.abs(pos[1] - S.pos[1]) < 0.5;
+        const speedOk = strong && sensorOk && dyOk && rec.posJump / Math.max(0.4, dtPos) <= 2.2;
         const candOk = S.cand && len(sub(pos, S.cand)) < 1.2;
+        if (speedOk) S.walkT = now;
         if (dtPosRaw > 6 || speedOk || candOk) { S.pos = [pos[0], newY(1), pos[2]]; S.lastPosT = now; rec.posSnap = true; }
         else rec.posHeld = true;
       }
@@ -643,6 +661,7 @@ function solve(m, c) {
     } else rec.reject = `unplausibel (${m.inliers} Punkte, ${(+m.reproj).toFixed(1)} px, Höhe ${pos[1].toFixed(1)} m)`;
   }
   rec.fest = m.fest; rec.nfeat = S.nfeat; rec.hamMed = m.hamMed; rec.version = VERSION; rec.cvUrl = CV_URL; rec.gyro = S.gyro; rec.fps = S.fps;
+  rec.gyroOff = !!S.gyroOff; rec.gRate = S.gRateMax ?? NaN; rec.oRate = S.oRateMax ?? NaN; S.gRateMax = null; S.oRateMax = null;
   if (m.type !== 'err') { if ((m.pairs || 0) < 50) S.nfeat = 2000; else if (m.pairs > 120) S.nfeat = 1000; }
   rec.ms = performance.now() - c.t0; rec.focalNorm = S.focalNorm; rec.lag = S.lag; S.last = rec; S.log.push(rec); saveLog();
   if (c.opts.notify) msg(rec.ok ? `Geortet: ${rec.inliers} Punkte, ${rec.reproj.toFixed(1)} px Abweichung` : 'Keine sichere Ortung – auf Fassaden richten und nochmal');
@@ -701,7 +720,8 @@ function frame() {
 }
 function vpsInterval() {
   if (!S.fixCount) return VPS_INT_SEARCH;
-  return S.last && S.last.subsetArt === 2 && S.last.ms < 600 ? VPS_INT_FAST : VPS_INT;
+  const geht = performance.now() - (S.walkT || 0) < 3000;
+  return S.last && S.last.subsetArt === 2 && S.last.ms < (geht ? FAST_MS_GEHEN : FAST_MS) ? VPS_INT_FAST : VPS_INT;
 }
 // Anzeige folgt dem Zielzustand (S.pos, S.C, S.Rfix) exponentiell; bei Erstortung / neu gesetzter Ausrichtung sofort
 function updateDraw(dt) {
@@ -782,7 +802,7 @@ function drawHud(R, c) {
   if (c) lines.push(`Position: x ${c[0].toFixed(1)} · z ${c[2].toFixed(1)} · Höhe ${c[1].toFixed(2)} m · zur Markierung ${Math.hypot(c[0] - S.marker[0], c[2] - S.marker[2]).toFixed(1)} m`);
   lines.push(`Fehler vor Korrektur: ${f2(L.errBefore)}° · Rückprojektion: ${f2(L.reproj)} px · Positionssprung: ${f2(L.posJump)} m`);
   lines.push(`Bildwinkel: ${S.focalNorm ? hfov().toFixed(1) + '°' + (S.fests.length < 5 ? ` (schätzt ${S.fests.length}/5)` : ` (${S.fests.length} Messungen)`) : 'wird bestimmt'} · Sensor: ${S.sensor ? 'ja' : 'nein'} · Korrektur: ${S.apply ? 'an' : 'aus'}`);
-  lines.push(`Gyroskop: ${S.gyro ? 'direkt' : GYRO_ON ? 'nicht verfügbar' : 'aus (?gyro=0)'} · ${isFinite(S.fps) ? S.fps.toFixed(0) : '–'} fps · Takt ${vpsInterval()} ms${S.festDone ? ' · Bildwinkel fest' : ''}`);
+  lines.push(`Gyroskop: ${S.gyro ? 'direkt' : S.gyroOff ? 'aus (Rückfall: weicht ab)' : GYRO_ON ? 'nicht verfügbar' : 'aus (?gyro=0)'} · ${isFinite(S.fps) ? S.fps.toFixed(0) : '–'} fps · Takt ${vpsInterval()} ms${S.festDone ? ' · Bildwinkel fest' : ''}`);
   if (S.sensor) lines.push(`Zeitabgleich: ${S.lag} ms${S.capT ? ' (Bildzeit vom Browser)' : ''}${S.lagFromCache && S.lagN < 8 ? ' (gemerkt)' : ''}${S.lagN >= 8 ? ` · Rest ${f2(S.lagCost)}°` : ` · sammelt (${S.lagN}/8)`} · Drehung ${isFinite(L.rate) ? L.rate.toFixed(0) + '°/s' : '–'}`);
   const good = S.log.filter(r => isFinite(r.errBefore) && !r.warmup && !r.snap).slice(-20);
   const st = good.filter(r => r.rate < 5).map(r => r.errBefore).sort((a, b) => a - b), mv = good.filter(r => !(r.rate < 5)).map(r => r.errBefore).sort((a, b) => a - b);
@@ -809,7 +829,7 @@ $('bCal').onclick = () => { dropPending(); S.fests = []; S.festDone = false; vps
 $('bHide').onclick = () => { $('bar').style.display = 'none'; $('menuBtn').style.display = 'block'; };
 $('menuBtn').onclick = () => { $('bar').style.display = 'flex'; $('menuBtn').style.display = 'none'; };
 function download(name, text, type) { const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type })); a.download = name; document.body.appendChild(a); a.click(); a.remove(); }
-const CSV_COLS = ['time','ok','pairs','inliers','reproj','px','py','pz','distMarker','posJump','errBefore','rate','lag','yaw','pitch','focalNorm','sensor','applied','warmup','snap','subset','ms','reject','fest','posHeld','posSnap','weak','nfeat','version','cvUrl','hamMed','dtPos','yHeld','subsetArt','gyro','fps'];
+const CSV_COLS = ['time','ok','pairs','inliers','reproj','px','py','pz','distMarker','posJump','errBefore','rate','lag','yaw','pitch','focalNorm','sensor','applied','warmup','snap','subset','ms','reject','fest','posHeld','posSnap','weak','nfeat','version','cvUrl','hamMed','dtPos','yHeld','subsetArt','gyro','fps','gyroOff','gRate','oRate'];
 function csvOf(log) { return [CSV_COLS.join(';')].concat(log.map(r => CSV_COLS.map(k => { const v = r[k]; return typeof v === 'number' ? (isFinite(v) ? v.toFixed(3).replace('.', ',') : '') : (v ?? ''); }).join(';'))).join('\n'); }
 function csvName(log) { const t = (log[0] && log[0].time) || new Date().toISOString(); return `vps3-protokoll-${t.slice(0,19).replace(/:/g,'-')}.csv`; }
 $('bCsv').onclick = () => download(csvName(S.log), csvOf(S.log), 'text/csv');
